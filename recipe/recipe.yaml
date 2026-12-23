@@ -17,14 +17,13 @@ source:
 
 build:
   number: 0
-  script: recipe/build.sh
+  script: bash recipe/build.sh
 
 requirements:
   build:
   # the ABI flavor (with or without threads) comes from the compiler
   - ${{ compiler("c") }}
   - ${{ compiler("cxx") }}
-  - python
   host:
   - cppinterop >=2,<3
   # clang's resource directory, shipped in the runtime's data file
@@ -47,7 +46,7 @@ tests:
     - generic-testing
 # the runtime in node: exec, eval, callbacks, exceptions, await, threads
 - script:
-  - node node.mjs ${PREFIX}/lib_js/cppjs ${{ "threads" if cxx_compiler == "emscripten-mt" else "plain" }} ${PREFIX}/lib
+  - node tests/node.mjs ${PREFIX}/lib_js/cppjs ${{ "threads" if cxx_compiler == "emscripten-mt" else "plain" }} ${PREFIX}/lib
   files:
     source:
     - tests/node.mjs
