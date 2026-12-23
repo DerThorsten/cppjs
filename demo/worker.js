@@ -20,7 +20,9 @@ const calls = {
         self.document = { getElementById: (id) => (id === 'canvas' ? canvas : null) };
     },
     install: async ({ specs }) => void (await cpp.install(specs, { log: print('info') })),
-    run: ({ code }) => cpp.execAsync(code),
+    async run({ cells }) {
+        for (const cell of cells) await cpp.execAsync(cell);
+    },
     event: (fields) => canvas && dispatchCanvasEvent(canvas, fields),
     // for the tests: a pixel of the canvas
     pixel: ({ x, y }) => Array.from(canvas.getContext('2d').getImageData(x, y, 1, 1).data),

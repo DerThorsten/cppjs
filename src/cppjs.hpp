@@ -214,6 +214,18 @@ namespace js
         cppjs::load(library);
     }
 
+    // Installs conda packages with what they need (cpp.install of the
+    // JavaScript API): js::install("xtensor nlohmann_json"). Waits as
+    // js::await does, so only in code started with execAsync. The headers
+    // can be included from the next exec on (this one is compiled already);
+    // the shared libraries are loaded. Returns how many packages it installed.
+    // (static: as for await)
+    static inline int install(const char* specs)
+    {
+        emscripten::val promise = emscripten::val::module_property("cppjsInstall")(std::string(specs));
+        return emscripten::val::take_ownership(cppjs::await(promise.as_handle())).as<int>();
+    }
+
     // A promise that resolves after some milliseconds: js::await(js::sleep(16))
     inline val sleep(double milliseconds)
     {

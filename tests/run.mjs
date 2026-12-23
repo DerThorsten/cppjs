@@ -215,6 +215,20 @@ const installTests = {
         cpp.exec('js::load("libqdldl.so");');
         return `cpp.jspi: ${cpp.jspi}, ${loaded().join(', ')}`;
     },
+    'js::install: C++ code installs a package, the next exec includes it': async () => {
+        if (!cpp.jspi) return 'no JSPI: not run';
+        const before = cpp.installed.length;
+        await cpp.execAsync('int added = js::install("eigen");');
+        assert(cpp.eval('added') >= 1 && cpp.installed.length === before + cpp.eval('added'), `${cpp.eval('added')} added`);
+        cpp.exec('#include <eigen3/Eigen/Core>\nEigen::Vector3d v(1, 2, 3);');
+        equal(cpp.eval('v.sum()'), 6);
+        // where the code cannot wait: an exception that says so
+        const e = await thrown(() => cpp.exec('js::install("libzlib");'));
+        assert(e.message.includes('only in code started with execAsync'), e.message);
+        const unknown = await thrown(() => cpp.execAsync('js::install("this-package-does-not-exist");'));
+        assert(unknown.message.includes('No candidates were found'), unknown.message);
+        return `eigen and ${cpp.eval('added') - 1} more`;
+    },
     'install: the flavor of the runtime, nothing twice, an unknown package': async () => {
         const abi = cpp.installed.find((p) => p.name === 'emscripten-abi');
         assert(abi.build.startsWith(cpp.threads ? 'pthreads' : 'nothreads'), abi.build);
@@ -451,6 +465,13 @@ async function demoSuite(browser, url, threads, label = threads ? 'threads demo'
         if (!log.includes('nlohmann_json 3.')) throw new Error(log);
         return installLog(log);
     });
+    await test(`[${label}] packages: C++ installs one itself (js::install), the next cell includes it; no long computation on the page`, async () => {
+        const names = await page.evaluate(() => demo.examples.map((example) => example.name));
+        if (names.includes('Long computation')) throw new Error(names.join(', '));
+        await choose('Packages: installed from C++');
+        await until('the print', async () => (await outputText(page)).includes('sum of squares, computed by xtensor: 91'), 120000);
+        return installLog(await outputText(page));
+    });
     await test(`[${label}] packages: a shared library is installed, loaded and called`, async () => {
         await choose('Packages: Box2D');
         await until('the print', async () => (await outputText(page)).includes('after 90 steps'), 120000);
@@ -546,6 +567,11 @@ std::cout << "listening" << std::endl;\n`);
         await choose('Packages: Box2D');
         await printed('after 90 steps', 120000);
     });
+    await test(`[${label}] C++ installs a package itself (js::install), the next cell includes it`, async () => {
+        await choose('Packages: installed from C++');
+        await printed('sum of squares, computed by xtensor: 91', 120000);
+        return /done in .*/.exec(await outputText(page))?.[0];
+    });
     await test(`[${label}] Stop ends an endless loop, the next run works`, async () => {
         await click('for (;;) {}\n');
         await page.waitForTimeout(1000);
@@ -561,6 +587,39 @@ std::cout << "listening" << std::endl;\n`);
     await page.close();
 }
 
+// What a visitor does, in a new profile (no cache, no service worker): every
+// example, Run again, Stop. An error of an example, an uncaught error, a
+// console error or a failed request fails.
+async function visitSuite(browser, url, query) {
+    const label = `visit ${query || '(default)'}`;
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const problems = [];
+    page.on('pageerror', (e) => problems.push(`uncaught: ${e}`));
+    page.on('console', (message) => message.type() === 'error' && problems.push(`console: ${message.text()}`));
+    page.on('requestfailed', (request) => problems.push(`request failed: ${request.url()} ${request.failure()?.errorText}`));
+    page.on('response', (response) => response.status() >= 400 && problems.push(`${response.status()}: ${response.url()}`));
+    await page.goto(url + query);
+    await page.waitForFunction(() => window.demo, null, { timeout: 60000 });
+    await page.evaluate(() => demo.ready);
+    for (const name of await page.evaluate(() => demo.examples.map((example) => example.name))) {
+        await test(`[${label}] example "${name}", and Run again`, async () => {
+            await page.selectOption('#examples', { label: name });
+            for (let i = 0; i < 2; ++i) {
+                await page.click('#run');
+                await page.waitForFunction(() => /^(compiled and ran|error|compile error|cppjs failed)/.test(document.getElementById('status').textContent), null, { timeout: 110000 });
+                const status = await page.evaluate(() => document.getElementById('status').textContent);
+                if (!status.startsWith('compiled and ran')) throw new Error(`${status}\n${await outputText(page)}`);
+            }
+            await page.evaluate(() => demo.stop());
+        });
+    }
+    await test(`[${label}] no uncaught error, console error or failed request`, async () => {
+        if (problems.length) throw new Error(problems.slice(0, 20).join('\n'));
+    });
+    await context.close();
+}
+
 let server = null;
 let staticServer = null;
 let browser = null;
@@ -572,6 +631,9 @@ try {
         await workerSuite(browser, demoUrl, false);
         await demoSuite(browser, demoUrl, true);
         await workerSuite(browser, demoUrl, true);
+        for (const query of ['', '?worker', '?threads', '?threads&worker']) {
+            await visitSuite(browser, demoUrl, query);
+        }
     } else {
         server = spawn('python3', [join(root, 'tools/serve.py'), String(PORT), root], { stdio: 'ignore' });
         const base = `http://localhost:${PORT}`;
@@ -581,6 +643,8 @@ try {
             await apiSuite(browser, base, threads);
             await demoSuite(browser, `${base}/demo/`, threads);
             await workerSuite(browser, `${base}/demo/`, threads);
+            await visitSuite(browser, `${base}/demo/`, threads ? '?threads' : '');
+            await visitSuite(browser, `${base}/demo/`, threads ? '?threads&worker' : '?worker');
         }
         if (builds.length === 1) {
             console.log('skip  [threads] no dist/cppjs-runtime.mt.js (pixi run build-threads)');

@@ -422,11 +422,36 @@ b2Version version = b2GetVersion();
 std::cout << boxes.size() << " boxes fall, simulated by Box2D " << version.major << "." << version.minor << "." << version.revision << std::endl;
 </script>
 
-<script type="text/x-c++" data-name="Long computation">
-// Three seconds of work without a pause. With C++ on the page, the page can
-// do nothing else meanwhile: "page: 0 fps" in the header, no click is handled.
-// With "worker" checked C++ has a thread of its own: the page stays alive, and
-// Stop ends the code at once (also an endless loop).
+<script type="text/x-c++" data-name="Packages: installed from C++">
+// C++ installs a conda package itself: js::install solves, downloads and
+// unpacks it while the code waits (as in js::await). A header of the package
+// can be included from the next cell on: this one is compiled already.
+#include <iostream>
+int installed = js::install("xtensor");
+std::cout << installed << " packages installed" << std::endl;
+// ---- next cell ----
+#include <xtensor/containers/xarray.hpp>
+#include <xtensor/core/xmath.hpp>
+#include <string>
+
+xt::xarray<double> a = {{1, 2, 3}, {4, 5, 6}};
+double total = xt::sum(a * a)();
+std::cout << "sum of squares, computed by xtensor: " << total << std::endl;
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+ctx.set("fillStyle", "#1e1e1e");
+ctx.call("fillRect", 0, 0, 480, 360);
+ctx.set("fillStyle", "#4ec9b0");
+ctx.set("font", "20px sans-serif");
+ctx.call("fillText", "xtensor: sum of squares = " + std::to_string(int(total)), 16, 40);
+</script>
+
+<script type="text/x-c++" data-name="Long computation" data-modes="worker">
+// Three seconds of work without a pause, in a worker: the page stays alive
+// ("page: 60 fps" in the header) and Stop ends the code at once (also an
+// endless loop). With C++ on the page nothing else could happen meanwhile;
+// the example is not offered there.
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -506,6 +531,8 @@ function setStatus(text, kind = '') {
 // ---- the editor: CodeMirror from a CDN, a plain textarea without it ----
 const examples = [...document.querySelectorAll('script[type="text/x-c++"]')]
     .filter((s) => threads || !('threads' in s.dataset))
+    // data-modes: where the example is offered ("page", "worker"; both without it)
+    .filter((s) => (s.dataset.modes ?? 'page worker').includes(inWorker ? 'worker' : 'page'))
     .map((s) => ({ name: s.dataset.name, code: s.textContent.trim() + '\n', packages: s.dataset.packages ?? '' }));
 let getCode, setCode;
 try {
@@ -599,11 +626,11 @@ async function createWorkerCpp(options) {
         ...info,
         install: (specs) => call('install', { specs }),
         // the canvas of the page goes to the worker, its input events after it
-        execAsync: (code) => {
+        runCells: (cells) => {
             const offscreen = $('canvas').transferControlToOffscreen();
             call('canvas', { canvas: offscreen }, [offscreen]);
             sendCanvasEvents($('canvas'), (fields) => call('event', fields));
-            return call('run', { code });
+            return call('run', { cells });
         },
         pixel: (x, y) => call('pixel', { x, y }),
         // whatever the code is doing; what the page waits for fails
@@ -659,7 +686,10 @@ async function run() {
             }
             // (compiling blocks the page: let it show the status first)
             await new Promise((resolve) => setTimeout(resolve, 20));
-            await cpp.execAsync(getCode());
+            // a line "// ---- next cell ----" ends a cell: each is one execAsync
+            const cells = getCode().split(/^\/\/ -+ next cell -+$/m);
+            if (cpp.runCells) await cpp.runCells(cells);
+            else for (const cell of cells) await cpp.execAsync(cell);
         } catch (e) {
             if (current !== cpp) return;  // stopped
             state = e.kind === 'compile' ? 'compile error' : 'error';

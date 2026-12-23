@@ -215,6 +215,9 @@ export async function createCppJs(options = {}) {
 
     exec('#include <cppjs.hpp>');
     const installed = [];
+    const install = createInstall({ module: Module, threads, installed, mambajs: new URL('./mambajs.js', import.meta.url).href });
+    // js::install of C++ (cppjs.hpp): the progress goes where stdout goes
+    Module.cppjsInstall = async (specs) => (await install(specs.split(/[\s,]+/).filter(Boolean), { log: print })).length;
 
     return {
         // runs C++ code: declarations and statements; what it declares stays
@@ -236,7 +239,7 @@ export async function createCppJs(options = {}) {
         // file system: their headers can be included, their shared libraries
         // are loaded. Options: channels, log (a function that gets lines of
         // progress). See install.js.
-        install: createInstall({ module: Module, threads, installed, mambajs: new URL('./mambajs.js', import.meta.url).href }),
+        install,
         // the conda packages that were installed
         installed,
         FS: Module.FS,
