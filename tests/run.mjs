@@ -163,7 +163,7 @@ const apiTests = {
 // last: the runtime is unusable afterwards
 const crashTest = {
     'a trap is a CppError, the runtime refuses to go on': async () => {
-        const e = await thrown(() => cpp.exec('*(volatile int*)0xfffffff0 = 1;'));
+        const e = await thrown(() => cpp.exec('__builtin_trap();'));
         equal(e.kind, 'crash');
         assert(e.message.includes('create a new one'), e.message);
         equal((await thrown(() => cpp.eval('1'))).kind, 'crash');
@@ -175,22 +175,22 @@ const threadTests = {
         cpp.exec(`
             #include <atomic>
             #include <thread>
-            std::atomic<long> sum{0};
+            std::atomic<long long> sum{0};
             void start() {
-                std::thread([] { long s = 0; for (long i = 1; i <= 1000000; ++i) s += i; sum = s; }).detach();
+                std::thread([] { long long s = 0; for (int i = 1; i <= 1000000; ++i) s += i; sum = s; }).detach();
             }
         `);
         cpp.function('start')();
-        for (let i = 0; i < 100 && cpp.eval('sum.load()') === 0; ++i) {
+        for (let i = 0; i < 100 && cpp.eval('sum.load() == 0'); ++i) {
             await new Promise((resolve) => setTimeout(resolve, 20));
         }
         equal(cpp.eval('(double)sum.load()'), 500000500000);
     },
     'a thread is joined in a callback': async () => {
         cpp.exec(`
-            int joined() { int value = 0; std::thread t([&] { value = 7; }); t.join(); return value; }
+            int join_thread() { int value = 0; std::thread t([&] { value = 7; }); t.join(); return value; }
         `);
-        equal(cpp.function('joined')(), 7);
+        equal(cpp.function('join_thread')(), 7);
     },
     'JavaScript in a thread is an error, not a crash': async () => {
         cpp.exec(`
@@ -349,7 +349,11 @@ async function demoSuite(browser, url, threads) {
             await choose('Threads');
             const first = await canvasSum(page);
             await until('a frame', async () => (await canvasSum(page)) !== first);
-            await until('the end', async () => (await outputText(page)).includes('all threads are done'), 60000);
+            try {
+                await until('the end', async () => (await outputText(page)).includes('all threads are done'), 60000);
+            } catch (e) {
+                throw new Error(`${e.message}; output:\n${await outputText(page)}`);
+            }
         });
     }
     await page.close();

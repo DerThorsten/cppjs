@@ -56,10 +56,12 @@ cmd = "bash build.sh $PIXI_PROJECT_ROOT/.pixi/envs/host $PIXI_PROJECT_ROOT/dist"
 
 [tasks.build-threads]
 description = "Build the runtime with threads into dist/ (the emscripten-mt packages)"
-cmd = """
-pixi install -e host-mt --platform emscripten-wasm32
-&& bash build.sh $PIXI_PROJECT_ROOT/.pixi/envs/host-mt $PIXI_PROJECT_ROOT/dist threads
-"""
+depends-on = ["envs-threads"]
+cmd = "bash build.sh $PIXI_PROJECT_ROOT/.pixi/envs/host-mt $PIXI_PROJECT_ROOT/dist threads"
+
+[tasks.envs-threads]
+description = "Install the emscripten-wasm32 host environment with threads"
+cmd = "pixi install -e host-mt --platform emscripten-wasm32"
 
 [tasks.serve]
 description = "Serve the project folder, cross-origin isolated: http://localhost:8765/demo/"

@@ -34,7 +34,7 @@ const CLANG_ARGS = [
 const NOISE = /^(In file included from <<< inputs >>>|Failed to (parse|execute) via ::process)/;
 
 // options:
-//   threads         load the build with threads (needs a cross-origin isolated page)
+//   threads        load the build with threads (needs a cross-origin isolated page)
 //   threadPoolSize  workers started with the runtime (threads only, default 4)
 //   print, printErr functions that get a line of stdout / stderr
 //   args            more clang arguments

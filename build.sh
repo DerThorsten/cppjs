@@ -21,7 +21,7 @@ if [ "${THREADS}" = "threads" ]; then
     # workers are started with the runtime: a thread created later in a
     # synchronous call cannot wait for a new worker. The page may set
     # Module.pthreadPoolSize (createCppJs({threadPoolSize})).
-    FLAGS+=(-pthread "-sPTHREAD_POOL_SIZE=Module.pthreadPoolSize||4")
+    FLAGS+=(-pthread "-sPTHREAD_POOL_SIZE=Module.pthreadPoolSize||4" --pre-js "${HERE}/src/share-memory.js")
 fi
 
 SYSROOT="$(em-config CACHE)/sysroot"
@@ -49,7 +49,7 @@ em++ "${HERE}/src/cppjs.cpp" -o "${OUT}/cppjs-runtime${SUFFIX}.js" \
     --preload-file "${STAGE}/lib@/lib" \
     "${FLAGS[@]+"${FLAGS[@]}"}"
 
-python3 "${HERE}/tools/defer_ctors.py" "${OUT}/cppjs-runtime${SUFFIX}.js"
+python3 "${HERE}/tools/patch_runtime.py" "${OUT}/cppjs-runtime${SUFFIX}.js"
 rm -rf "${STAGE}"
 cp "${HERE}/src/cppjs.js" "${OUT}/cppjs.js"
 ls -l "${OUT}"
