@@ -1,0 +1,25 @@
+{
+  "name": "@emscripten-forge/cppjs",
+  "version": "0.1.0",
+  "description": "Interpreted C++ in the browser (clang-repl compiled to WebAssembly) with a C++ <-> JavaScript bridge",
+  "type": "module",
+  "main": "./dist/cppjs.js",
+  "exports": {
+    ".": "./dist/cppjs.js",
+    "./dist/*": "./dist/*"
+  },
+  "files": [
+    "dist/cppjs.js",
+    "dist/cppjs-runtime*.js",
+    "dist/cppjs-runtime*.wasm",
+    "dist/cppjs-runtime*.data",
+    "dist/libclangCppInterOp*.so",
+    "src/cppjs.hpp"
+  ],
+  "license": "BSD-3-Clause",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DerThorsten/cppjs.git"
+  },
+  "keywords": ["c++", "wasm", "webassembly", "emscripten", "clang-repl", "interpreter"]
+}

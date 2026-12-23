@@ -3,12 +3,15 @@
 // (declared in cppjs.hpp). The JavaScript API on top is src/cppjs.js.
 #include <CppInterOp/CppInterOp.h>
 
+#include <cxxabi.h>
 #include <emscripten.h>
 #include <emscripten/threading.h>
 #include <emscripten/val.h>
 
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <typeinfo>
 #include <vector>
 
 using emscripten::EM_VAL;
@@ -27,6 +30,56 @@ extern "C"
     EMSCRIPTEN_KEEPALIVE void* cppjs_ctor_slot_ptr() { return reinterpret_cast<void*>(&cppjs_ctor_slot); }
     EMSCRIPTEN_KEEPALIVE void* cppjs_await_slot_ptr() { return reinterpret_cast<void*>(&cppjs_await_slot); }
 }
+
+EM_JS_DEPS(cppjs_deps, "$Emval,$wasmTable,$UTF8ToString,_emval_decref");
+
+// clang-format off
+
+// A JS function that calls fn(ctx, [arguments]) in wasm.
+EM_JS(EM_VAL, cppjs_make_function_js, (void* fn, void* ctx), {
+    return Emval.toHandle((...args) => {
+        if (Module.cppjsTerminated) {
+            return undefined;
+        }
+        const handle = Module._cppjs_invoke(fn, ctx, Emval.toHandle(args));
+        if (!handle) {
+            throw Module.cppjsTakeException();
+        }
+        const result = Emval.toValue(handle);
+        __emval_decref(handle);
+        return result;
+    });
+});
+
+EM_JS(void, cppjs_set_result_js, (EM_VAL value), {
+    Module.cppjsResult = Emval.toValue(value);
+});
+
+// An uncaught C++ exception of interpreted code, for cppjsTakeException.
+EM_JS(void, cppjs_set_exception_js, (const char* type, const char* what), {
+    Module.cppjsException = [UTF8ToString(type), UTF8ToString(what)];
+});
+
+// The code of an exec is compiled and starts to run: what clang wrote to
+// stderr until now were warnings, not errors.
+EM_JS(void, cppjs_begin_js, (), {
+    Module.cppjsBegin?.();
+});
+
+// Puts the next waiting constructor function (see tools/defer_ctors.py: the
+// loader does not run those of an exec itself) into the table. false: none.
+EM_JS(bool, cppjs_next_ctor_js, (void* slot), {
+    const ctor = Module.cppjsCtors.shift();
+    if (ctor) {
+        wasmTable.set(slot, ctor);
+    }
+    return !!ctor;
+});
+
+EM_JS(EM_VAL, cppjs_sleep_js, (double milliseconds), {
+    return Emval.toHandle(new Promise((resolve) => setTimeout(resolve, milliseconds)));
+});
+// clang-format on
 
 namespace
 {
@@ -54,67 +107,59 @@ namespace
             );
         }
     }
-}
 
-EM_JS_DEPS(cppjs_deps, "$Emval,$wasmTable,_emval_decref");
-
-// clang-format off
-
-// A JS function that calls fn(ctx, [arguments]) in wasm.
-EM_JS(EM_VAL, cppjs_make_function_js, (void* fn, void* ctx), {
-    return Emval.toHandle((...args) => {
-        let handle;
-        try {
-            handle = Module._cppjs_invoke(fn, ctx, Emval.toHandle(args));
-        } catch (e) {
-            throw Module.cppjsError ? Module.cppjsError(e) : e;
-        }
-        const result = Emval.toValue(handle);
-        __emval_decref(handle);
-        return result;
-    });
-});
-
-EM_JS(void, cppjs_set_result_js, (EM_VAL value), {
-    Module.cppjsResult = Emval.toValue(value);
-});
-
-// The code of an exec is compiled and starts to run: what clang wrote to
-// stderr until now were warnings, not errors.
-EM_JS(void, cppjs_begin_js, (), {
-    Module.cppjsBegin?.();
-});
-
-// Puts the next waiting constructor function (see build.sh: the loader does
-// not run those of an exec itself) into the table. false: there is none.
-EM_JS(bool, cppjs_next_ctor_js, (void* slot), {
-    const ctor = Module.cppjsCtors.shift();
-    if (ctor) {
-        wasmTable.set(slot, ctor);
+    void report(const std::type_info& type, const char* what)
+    {
+        int status = 0;
+        char* name = abi::__cxa_demangle(type.name(), nullptr, nullptr, &status);
+        cppjs_set_exception_js(name ? name : type.name(), what);
+        std::free(name);
     }
-    return !!ctor;
-});
 
-EM_JS(EM_VAL, cppjs_sleep_js, (double milliseconds), {
-    return Emval.toHandle(new Promise((resolve) => setTimeout(resolve, milliseconds)));
-});
-// clang-format on
+    // Runs interpreted code. A C++ exception ends here (caught, so the C++
+    // runtime is in order again) and is handed to JavaScript as data: false.
+    // A JavaScript error passes through.
+    template <class F>
+    bool guarded(F&& f)
+    {
+        try
+        {
+            f();
+            return true;
+        }
+        catch (const std::exception& e)
+        {
+            report(typeid(e), e.what());
+        }
+        catch (...)
+        {
+            const std::type_info* type = abi::__cxa_current_exception_type();
+            if (!type)
+            {
+                throw;
+            }
+            report(*type, "");
+        }
+        return false;
+    }
 
-namespace
-{
     // The code is compiled into a wasm module and loaded; then its
     // constructors (global initializers, top-level statements) run here,
-    // called from wasm: their C++ exceptions reach the caller of the exec,
-    // and they can suspend (JSPI), neither of which works through the
-    // JavaScript of the loader. 0: compiled.
+    // called from wasm and not by the loader's JavaScript: so their C++
+    // exceptions can be caught here, and they can suspend (JSPI).
+    // 0: fine, 1: not compiled (diagnostics on stderr), 2: C++ exception.
     int process(const char* code)
     {
-        const int status = Cpp::Process(code);
-        while (cppjs_next_ctor_js(reinterpret_cast<void*>(&cppjs_ctor_slot)))
+        if (Cpp::Process(code) != 0)
         {
-            g_ctor();
+            return 1;
         }
-        return status;
+        bool fine = true;
+        while (fine && cppjs_next_ctor_js(reinterpret_cast<void*>(&cppjs_ctor_slot)))
+        {
+            fine = guarded([] { g_ctor(); });
+        }
+        return fine ? 0 : 2;
     }
 }
 
@@ -169,11 +214,14 @@ namespace cppjs
 extern "C"
 {
     // JavaScript calls into interpreted code (see cppjs_make_function_js).
+    // null: a C++ exception.
     EMSCRIPTEN_KEEPALIVE EM_VAL cppjs_invoke(cppjs::callback_fn fn, void* ctx, EM_VAL args)
     {
         // a callback runs on the JavaScript stack: it cannot suspend
         suspendable guard(false);
-        return fn(ctx, args);
+        EM_VAL result = nullptr;
+        guarded([&] { result = fn(ctx, args); });
+        return result;
     }
 
     // argv: clang arguments, a null-terminated array. 1 on success.
@@ -188,8 +236,6 @@ extern "C"
         return Cpp::CreateInterpreter(args) ? 1 : 0;
     }
 
-    // 0 on success, otherwise clang's diagnostics are on stderr. C++
-    // exceptions of the code pass through to JavaScript.
     EMSCRIPTEN_KEEPALIVE int cppjs_process(const char* code)
     {
         suspendable guard(false);

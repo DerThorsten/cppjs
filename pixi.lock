@@ -97,6 +97,16 @@ environments:
       - conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/cppinterop-2.0.0-ha3cb939_0.conda
       - conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/llvm-static-23.1.2-ha3cb939_5.conda
       - conda: https://prefix.dev/emscripten-forge/7x-experimental/noarch/emscripten-abi-7.0.5-nothreads_14.conda
+  host-mt:
+    channels:
+    - url: https://prefix.dev/emscripten-forge/7x-experimental/
+    - url: https://conda.anaconda.org/conda-forge/
+    packages:
+      emscripten-wasm32:
+      - conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/clangdev-static-23.1.2-h42e5beb_6.conda
+      - conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/cppinterop-2.0.0-h42e5beb_0.conda
+      - conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/llvm-static-23.1.2-h42e5beb_5.conda
+      - conda: https://prefix.dev/emscripten-forge/7x-experimental/noarch/emscripten-abi-7.0.5-pthreads_14.conda
 packages:
 - conda: https://prefix.dev/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
   build_number: 20
@@ -941,6 +951,17 @@ packages:
     - zstd >=1.6.0,<1.7.0a0
   size: 388749
   timestamp: 1795494333013
+- conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/clangdev-static-23.1.2-h42e5beb_6.conda
+  sha256: 08ca5fef6e4d11be7aa33d22e5fec0de88102cc1829e828d1d75691e11e0f928
+  md5: 3d3c4fac2b8e77022d9452f42fa2e294
+  depends:
+  - llvm-static ==23.1.2 h42e5beb_5
+  - emscripten-abi ==7.0.5 pthreads_*
+  license: Apache-2.0 WITH LLVM-exception
+  license_family: Apache
+  run_exports: {}
+  size: 25638711
+  timestamp: 1797792672292
 - conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/clangdev-static-23.1.2-ha3cb939_6.conda
   sha256: ba40d9ae143d63cc6aff70c930851b0205d5e36230d1690b146ea6ccd338f6b0
   md5: e19c909a5e91ae7bf52807c0823d608e
@@ -952,6 +973,21 @@ packages:
   run_exports: {}
   size: 25674970
   timestamp: 1797791367114
+- conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/cppinterop-2.0.0-h42e5beb_0.conda
+  sha256: 99c07f4034cd76021548ea494b478cbce257655e4a105f527b6b46419be4a5ab
+  md5: 55d7a9b943dc1e101377ab7796c40ee2
+  depends:
+  - emscripten-abi ==7.0.5 pthreads_*
+  constrains:
+  - llvm-static ==23.1.2
+  - clangdev-static ==23.1.2
+  - clang-interpreter-static ==23.1.2
+  license: Apache-2.0 WITH LLVM-exception
+  run_exports:
+    weak:
+    - cppinterop >=2.0.0,<2.1.0a0
+  size: 23130632
+  timestamp: 1797838799011
 - conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/cppinterop-2.0.0-ha3cb939_0.conda
   sha256: b8dd5859bab7e7c12f3061f1603a67454aca5e0e82a01fae945a48a9531db439
   md5: c07eb733b2335509100d9bb8430ca943
@@ -967,6 +1003,16 @@ packages:
     - cppinterop >=2.0.0,<2.1.0a0
   size: 23128394
   timestamp: 1797838799011
+- conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/llvm-static-23.1.2-h42e5beb_5.conda
+  sha256: eeb06912bd7318e8f725538fce227abc94dd839692cf93e9604d0f1c09df9742
+  md5: aae60676a8113ea205d37d409a116085
+  depends:
+  - emscripten-abi ==7.0.5 pthreads_*
+  license: Apache-2.0 WITH LLVM-exception
+  license_family: Apache
+  run_exports: {}
+  size: 36093104
+  timestamp: 1797788358490
 - conda: https://prefix.dev/emscripten-forge/7x-experimental/emscripten-wasm32/llvm-static-23.1.2-ha3cb939_5.conda
   sha256: 74c1057ced02f491a88de7f80ebebaf0c8ab40c10bf01ada6806df19c0c684e2
   md5: b17f00abb3a9bf0a4d41dd69c2e2e629
@@ -994,6 +1040,15 @@ packages:
   license: MIT
   run_exports: {}
   size: 23519
+  timestamp: 1797835464391
+- conda: https://prefix.dev/emscripten-forge/7x-experimental/noarch/emscripten-abi-7.0.5-pthreads_14.conda
+  sha256: 9ecf6e76fb1e7457ed64b114620bcd6b172eb6e6d9725834409b9903acc61397
+  md5: cfc8dbb0b0c55bb33823c42e08daa3e0
+  track_features:
+  - emscripten-abi-p-0
+  license: MIT
+  run_exports: {}
+  size: 23523
   timestamp: 1797835464391
 - conda: https://prefix.dev/emscripten-forge/7x-experimental/osx-arm64/emscripten-core-7.0.5-h60d57d3_14.conda
   sha256: 0b11967cad7f0f2255d6bdf1973e86c737067525e65f79e3a8f99fe5c1afc9e5

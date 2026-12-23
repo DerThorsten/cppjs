@@ -1,14 +1,14 @@
-// cppjs.hpp: JavaScript from interpreted C++.
+// cppjs.hpp: JavaScript from interpreted C++ (included by the runtime).
 //
-//   #include <cppjs.hpp>
-//   auto document = js::global("document");
-//   auto canvas = document.call<js::val>("getElementById", std::string("canvas"));
-//   canvas.call<void>("addEventListener", std::string("click"),
-//                     js::callback([](js::val event) { ... }));
+//   auto canvas = js::global("document").call("getElementById", "canvas");
+//   auto ctx = canvas.call("getContext", "2d");
+//   ctx.set("fillStyle", "tomato");
+//   ctx.call("fillRect", 10, 10, 100, 50);
+//   double width = canvas["width"].as<double>();
+//   canvas.call("addEventListener", "click", js::callback([](js::val event) { ... }));
 //
-// js::val is emscripten::val (see <emscripten/val.h>): properties with
-// v["name"] and v.set("name", x), methods with v.call<T>("name", args...),
-// v(args...) to call a function, v.new_(args...), v.as<T>().
+// js::val is a JavaScript value: a thin layer over emscripten::val (raw())
+// that also takes string literals and returns js::val by default.
 #pragma once
 
 #include <emscripten/val.h>
@@ -31,7 +31,73 @@ namespace cppjs
 
 namespace js
 {
-    using emscripten::val;
+    class val;
+
+    namespace detail
+    {
+        // an argument for emscripten::val: js::val -> emscripten::val,
+        // string literal -> std::string, the rest as it is
+        template <class T>
+        decltype(auto) arg(T&& value);
+    }
+
+    class val
+    {
+    public:
+        val() = default;  // undefined
+        val(emscripten::val value) : m_value(std::move(value)) {}
+        template <class T>
+            requires(!std::is_same_v<std::decay_t<T>, val> && !std::is_same_v<std::decay_t<T>, emscripten::val>)
+        explicit val(T&& value) : m_value(detail::arg(std::forward<T>(value))) {}
+
+        static val global() { return emscripten::val::global(); }
+        static val global(const char* name) { return emscripten::val::global(name); }
+        static val object() { return emscripten::val::object(); }
+        static val array() { return emscripten::val::array(); }
+        static val null() { return emscripten::val::null(); }
+        static val undefined() { return emscripten::val::undefined(); }
+
+        const emscripten::val& raw() const { return m_value; }
+
+        // property: v["name"], v[3]
+        template <class K>
+        val operator[](K&& key) const { return m_value[detail::arg(std::forward<K>(key))]; }
+
+        // (const: it changes the JavaScript object, not this handle)
+        template <class K, class V>
+        void set(K&& key, V&& value) const
+        {
+            const_cast<emscripten::val&>(m_value).set(detail::arg(std::forward<K>(key)), detail::arg(std::forward<V>(value)));
+        }
+
+        // method: v.call("name", args...) gives a js::val, v.call<double>(...) a double
+        template <class R = val, class... A>
+        R call(const char* name, A&&... args) const
+        {
+            if constexpr (std::is_same_v<R, val>)
+                return val(m_value.call<emscripten::val>(name, detail::arg(std::forward<A>(args))...));
+            else
+                return m_value.call<R>(name, detail::arg(std::forward<A>(args))...);
+        }
+
+        // function: v(args...)
+        template <class... A>
+        val operator()(A&&... args) const { return m_value(detail::arg(std::forward<A>(args))...); }
+
+        // constructor: js::global("Date").new_()
+        template <class... A>
+        val new_(A&&... args) const { return m_value.new_(detail::arg(std::forward<A>(args))...); }
+
+        // conversion: v.as<double>(), v.as<std::string>(), v.as<bool>()
+        template <class T>
+        T as() const { return m_value.as<T>(); }
+
+        bool is_undefined() const { return m_value.isUndefined(); }
+        bool is_null() const { return m_value.isNull(); }
+
+    private:
+        emscripten::val m_value;
+    };
 
     // globalThis, or a property of it: js::global("document")
     inline val global() { return val::global(); }
@@ -39,12 +105,23 @@ namespace js
 
     namespace detail
     {
+        template <class T>
+        decltype(auto) arg(T&& value)
+        {
+            using D = std::decay_t<T>;
+            if constexpr (std::is_same_v<D, val>)
+                return (value.raw());
+            else if constexpr (std::is_convertible_v<D, const char*>)
+                return std::string(value);
+            else
+                return std::forward<T>(value);
+        }
+
         template <class F>
         struct signature : signature<decltype(&F::operator())> {};
         template <class R, class... A>
         struct signature<R (*)(A...)>
         {
-            using result = R;
             using args = std::tuple<std::decay_t<A>...>;
         };
         template <class R, class... A>
@@ -55,48 +132,47 @@ namespace js
         struct signature<R (C::*)(A...) const> : signature<R (*)(A...)> {};
 
         template <class T>
-        T from_val(val v)
+        T from_js(emscripten::val value)
         {
-            if constexpr (std::is_same_v<T, val>)
-                return v;
+            if constexpr (std::is_same_v<T, val> || std::is_same_v<T, emscripten::val>)
+                return value;
             else
-                return v.template as<T>();
+                return value.as<T>();
         }
 
         template <class T>
-        val to_val(T&& value)
+        emscripten::val to_js(T&& value)
         {
-            if constexpr (std::is_same_v<std::decay_t<T>, val>)
-                return std::forward<T>(value);
-            else
-                return val(std::forward<T>(value));
+            return emscripten::val(arg(std::forward<T>(value)));
         }
 
+        // the result of f() as a JavaScript value (undefined for void)
         template <class F>
-        val call(F& f)
+        emscripten::val call(F& f)
         {
             if constexpr (std::is_void_v<decltype(f())>)
             {
                 f();
-                return val::undefined();
+                return emscripten::val::undefined();
             }
             else
             {
-                return to_val(f());
+                return to_js(f());
             }
         }
 
         template <class F, class... A, std::size_t... I>
-        val apply(F& f, const val& args, std::tuple<A...>*, std::index_sequence<I...>)
+        emscripten::val apply(F& f, const emscripten::val& args, std::tuple<A...>*, std::index_sequence<I...>)
         {
-            auto bound = [&] { return f(from_val<A>(args[I])...); };
+            auto bound = [&] { return f(from_js<A>(args[I])...); };
             return call(bound);
         }
     }
 
-    // A JavaScript function that calls f. The arguments of f say how the
-    // JavaScript arguments are converted (js::val: as they are; numbers,
-    // bool, std::string); so does its result. f is kept alive forever.
+    // A JavaScript function that calls f (a lambda, a function, any object
+    // with one operator()). The parameters of f say how the JavaScript
+    // arguments are converted (js::val: as they are; numbers, bool,
+    // std::string), its result goes back the same way. f is kept forever.
     template <class F>
     val callback(F&& f)
     {
@@ -104,7 +180,7 @@ namespace js
         using Args = typename detail::signature<Fn>::args;
         cppjs::callback_fn trampoline = [](void* ctx, emscripten::EM_VAL handle) -> emscripten::EM_VAL
         {
-            val args = val::take_ownership(handle);
+            emscripten::val args = emscripten::val::take_ownership(handle);
             return detail::apply(
                        *static_cast<Fn*>(ctx),
                        args,
@@ -113,7 +189,7 @@ namespace js
             )
                 .release_ownership();
         };
-        return val::take_ownership(cppjs::make_function(trampoline, new Fn(std::forward<F>(f))));
+        return emscripten::val::take_ownership(cppjs::make_function(trampoline, new Fn(std::forward<F>(f))));
     }
 
     // Waits for a promise and returns its value; a rejected promise is
@@ -123,13 +199,13 @@ namespace js
     // cannot be suspended. The same holds for your own templates.)
     static inline val await(const val& promise)
     {
-        return val::take_ownership(cppjs::await(promise.as_handle()));
+        return emscripten::val::take_ownership(cppjs::await(promise.raw().as_handle()));
     }
 
     // A promise that resolves after some milliseconds: js::await(js::sleep(16))
     inline val sleep(double milliseconds)
     {
-        return val::take_ownership(cppjs::sleep(milliseconds));
+        return emscripten::val::take_ownership(cppjs::sleep(milliseconds));
     }
 }
 

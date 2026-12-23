@@ -43,7 +43,7 @@ em++ "${HERE}/src/cppjs.cpp" -o "${OUT}/cppjs-runtime${SUFFIX}.js" \
     -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=32MB \
     -sFORCE_FILESYSTEM=1 \
     -sSUPPORT_LONGJMP=wasm \
-    -sEXPORTED_RUNTIME_METHODS=FS,ENV,Emval,wasmTable,convertJsFunctionToWasm,stringToNewUTF8,HEAPU8,getExceptionMessage,decrementExceptionRefcount \
+    -sEXPORTED_RUNTIME_METHODS=FS,ENV,Emval,wasmTable,convertJsFunctionToWasm,stringToNewUTF8,HEAPU8,stackSave,stackRestore \
     -sEXPORTED_FUNCTIONS=_malloc,_free \
     --preload-file "${STAGE}/include@/include" \
     --preload-file "${STAGE}/lib@/lib" \

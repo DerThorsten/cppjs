@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- the page of the API tests (tests/run.mjs) -->
+<meta charset="utf-8">
+<canvas id="canvas" width="64" height="64"></canvas>
+<script type="module">
+import { createCppJs, CppError } from '../dist/cppjs.js';
+
+window.output = [];
+window.CppError = CppError;
+window.create = async (options = {}) => {
+    window.cpp = await createCppJs({
+        print: (line) => window.output.push(line),
+        printErr: (line) => window.output.push(line),
+        ...options,
+    });
+};
+window.assert = (condition, message) => {
+    if (!condition) throw new Error(`assertion failed: ${message}`);
+};
+window.equal = (actual, expected) => {
+    if (actual !== expected) throw new Error(`expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+};
+// the error f throws (f may be async)
+window.thrown = async (f) => {
+    try {
+        await f();
+    } catch (e) {
+        return e;
+    }
+    throw new Error('nothing was thrown');
+};
+window.loaded = true;
+</script>

@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cppjs: C++ in the browser</title>
+<style>
+  :root { --bg: #1e1e1e; --panel: #252526; --border: #3c3c3c; --fg: #d4d4d4; --dim: #858585; --accent: #0e639c; --error: #f48771; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; grid-template-rows: auto 1fr 11rem auto; background: var(--bg); color: var(--fg); font: 14px system-ui, sans-serif; }
+  header { display: flex; gap: .6rem; align-items: center; padding: .5rem .8rem; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 1rem; margin: 0 .6rem 0 0; }
+  header a { color: var(--dim); margin-left: auto; }
+  button, select { font: inherit; color: var(--fg); background: #3a3d41; border: 1px solid var(--border); border-radius: 3px; padding: .25rem .7rem; }
+  button { cursor: pointer; }
+  button#run { background: var(--accent); border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  label { color: var(--dim); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 0; }
+  #editor { min-height: 0; overflow: hidden; border-right: 1px solid var(--border); }
+  #editor .cm-editor { height: 100%; }
+  #editor textarea { width: 100%; height: 100%; resize: none; border: 0; outline: 0; padding: .6rem; background: var(--bg); color: var(--fg); font: 13px ui-monospace, Menlo, Consolas, monospace; tab-size: 4; }
+  #stage { display: flex; align-items: center; justify-content: center; padding: .8rem; background: #181818; }
+  canvas { background: #000; border: 1px solid var(--border); max-width: 100%; }
+  #output { margin: 0; padding: .5rem .8rem; overflow: auto; background: var(--panel); border-top: 1px solid var(--border); font: 12px ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; }
+  #output .err { color: var(--error); }
+  #output .info { color: var(--dim); }
+  footer { padding: .25rem .8rem; background: #007acc; color: white; font-size: 12px; }
+  footer.busy { background: #68217a; }
+  footer.failed { background: #a1260d; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>cppjs</h1>
+  <select id="examples" title="Examples"></select>
+  <button id="run" disabled title="Ctrl/Cmd+Enter">Run</button>
+  <button id="stop" disabled>Stop</button>
+  <label><input type="checkbox" id="threads"> threads</label>
+  <a href="https://github.com/DerThorsten/cppjs">source</a>
+</header>
+<main>
+  <div id="editor"></div>
+  <div id="stage"><canvas id="canvas" width="480" height="360"></canvas></div>
+</main>
+<pre id="output"></pre>
+<footer id="status">loading...</footer>
+
+<script type="text/x-c++" data-name="Drawing">
+// C++, compiled in your browser by clang and run right away.
+// js::val is a JavaScript value: here the canvas and its 2D context.
+#include <cmath>
+#include <iostream>
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+double w = canvas["width"].as<double>();
+double h = canvas["height"].as<double>();
+
+ctx.set("fillStyle", "#1e1e1e");
+ctx.call("fillRect", 0, 0, w, h);
+
+int n = 24;
+for (int i = 0; i < n; ++i) {
+    double angle = 2 * M_PI * i / n;
+    ctx.call("beginPath");
+    ctx.call("arc", w / 2 + 120 * std::cos(angle), h / 2 + 120 * std::sin(angle), 18, 0, 2 * M_PI);
+    ctx.set("fillStyle", "hsl(" + std::to_string(360 * i / n) + ", 80%, 60%)");
+    ctx.call("fill");
+}
+
+ctx.set("fillStyle", "white");
+ctx.set("font", "22px sans-serif");
+ctx.set("textAlign", "center");
+ctx.call("fillText", "hello from C++", w / 2, h / 2 + 8);
+
+std::cout << "drew " << n << " circles" << std::endl;
+</script>
+
+<script type="text/x-c++" data-name="Animation">
+// An animation: the browser calls a C++ function for every frame.
+#include <iostream>
+#include <random>
+#include <vector>
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+double w = canvas["width"].as<double>();
+double h = canvas["height"].as<double>();
+
+struct Ball {
+    double x, y, vx, vy, r;
+    std::string color;
+};
+
+std::vector<Ball> balls;
+std::mt19937 rng(7);
+std::uniform_real_distribution<double> unit(0, 1);
+for (int i = 0; i < 40; ++i) {
+    balls.push_back({unit(rng) * w, unit(rng) * h / 2, 4 * unit(rng) - 2, 0, 6 + 10 * unit(rng),
+                     "hsl(" + std::to_string(int(360 * unit(rng))) + ", 80%, 60%)"});
+}
+
+js::val on_frame;  // the JavaScript function that calls frame()
+
+void frame(double time) {
+    ctx.set("fillStyle", "rgba(30, 30, 30, 0.35)");
+    ctx.call("fillRect", 0, 0, w, h);
+    for (auto& b : balls) {
+        b.vy += 0.25;
+        b.x += b.vx;
+        b.y += b.vy;
+        if (b.x < b.r || b.x > w - b.r) b.vx = -b.vx;
+        if (b.y > h - b.r) { b.y = h - b.r; b.vy = -0.9 * b.vy; }
+        ctx.call("beginPath");
+        ctx.call("arc", b.x, b.y, b.r, 0, 6.2832);
+        ctx.set("fillStyle", b.color);
+        ctx.call("fill");
+    }
+    js::global().call("requestAnimationFrame", on_frame);
+}
+
+on_frame = js::callback(frame);
+js::global().call("requestAnimationFrame", on_frame);
+std::cout << balls.size() << " balls are bouncing" << std::endl;
+</script>
+
+<script type="text/x-c++" data-name="Mouse">
+// Events: move the mouse over the canvas, click to clear it.
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+double w = canvas["width"].as<double>();
+double h = canvas["height"].as<double>();
+
+struct Spark { double x, y, vx, vy, life; int hue; };
+std::vector<Spark> sparks;
+int hue = 0;
+int clicks = 0;
+
+canvas.call("addEventListener", "mousemove", js::callback([](js::val event) {
+    double x = event["offsetX"].as<double>(), y = event["offsetY"].as<double>();
+    hue = (hue + 3) % 360;
+    for (int i = 0; i < 6; ++i) {
+        double angle = 1.0472 * i + hue;
+        sparks.push_back({x, y, 2 * std::cos(angle), 2 * std::sin(angle), 1.0, hue});
+    }
+}));
+
+canvas.call("addEventListener", "click", js::callback([] {
+    sparks.clear();
+    std::cout << "click " << ++clicks << std::endl;
+}));
+
+js::val on_frame;
+void frame(double) {
+    ctx.set("fillStyle", "rgba(30, 30, 30, 0.2)");
+    ctx.call("fillRect", 0, 0, w, h);
+    for (auto& s : sparks) {
+        s.x += s.vx;
+        s.y += s.vy;
+        s.life -= 0.02;
+        ctx.set("fillStyle", "hsla(" + std::to_string(s.hue) + ", 90%, 60%, " + std::to_string(s.life) + ")");
+        ctx.call("fillRect", s.x - 2, s.y - 2, 4, 4);
+    }
+    std::erase_if(sparks, [](const Spark& s) { return s.life <= 0; });
+    js::global().call("requestAnimationFrame", on_frame);
+}
+on_frame = js::callback(frame);
+js::global().call("requestAnimationFrame", on_frame);
+std::cout << "move the mouse over the canvas" << std::endl;
+</script>
+
+<script type="text/x-c++" data-name="Mandelbrot">
+// The heavy part is plain C++ (std::complex, a template, a std::vector of
+// pixels); JavaScript only gets the finished image. Click to zoom in.
+#include <chrono>
+#include <complex>
+#include <cstdint>
+#include <iostream>
+#include <vector>
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+int w = canvas["width"].as<int>();
+int h = canvas["height"].as<int>();
+
+template <class T>
+int escape_time(std::complex<T> c, int limit) {
+    std::complex<T> z = 0;
+    int i = 0;
+    while (i < limit && std::norm(z) < 4) { z = z * z + c; ++i; }
+    return i;
+}
+
+double center_x = -0.6, center_y = 0, scale = 3.2;
+
+void draw() {
+    auto start = std::chrono::steady_clock::now();
+    const int limit = 300;
+    std::vector<std::uint8_t> pixels(4 * w * h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            std::complex<double> c(center_x + scale * (x - w / 2) / w, center_y + scale * (y - h / 2) / w);
+            int n = escape_time(c, limit);
+            std::uint8_t* p = &pixels[4 * (y * w + x)];
+            p[0] = n == limit ? 0 : 255 * n / limit;
+            p[1] = n == limit ? 0 : (n * 7) % 256;
+            p[2] = n == limit ? 0 : 128 + (n * 3) % 128;
+            p[3] = 255;
+        }
+    }
+    std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - start;
+
+    // a view on the C++ memory, copied into an ImageData
+    js::val view(emscripten::typed_memory_view(pixels.size(), pixels.data()));
+    auto image = js::global("ImageData").new_(js::global("Uint8ClampedArray").new_(view), w, h);
+    ctx.call("putImageData", image, 0, 0);
+    std::cout << w << "x" << h << " pixels in " << ms.count() << " ms (scale " << scale << ")" << std::endl;
+}
+
+canvas.call("addEventListener", "click", js::callback([](js::val event) {
+    center_x += scale * (event["offsetX"].as<double>() - w / 2) / w;
+    center_y += scale * (event["offsetY"].as<double>() - h / 2) / w;
+    scale /= 2.5;
+    draw();
+}));
+
+draw();
+</script>
+
+<script type="text/x-c++" data-name="Await (async)">
+// js::await waits for a JavaScript promise in the middle of C++ code; the
+// page stays responsive meanwhile. (Needs a browser with JSPI.)
+#include <iostream>
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+double w = canvas["width"].as<double>();
+double h = canvas["height"].as<double>();
+
+// fetch a file and wait for it
+auto response = js::await(js::global("fetch")("data.json"));
+auto data = js::await(response.call("json"));
+auto values = data["values"];
+int n = values["length"].as<int>();
+std::cout << "fetched " << data["title"].as<std::string>() << ": " << n << " values" << std::endl;
+
+ctx.set("fillStyle", "#1e1e1e");
+ctx.call("fillRect", 0, 0, w, h);
+
+// an animation written as a loop
+for (int i = 0; i < n; ++i) {
+    double value = values[i].as<double>();
+    for (int step = 1; step <= 20; ++step) {
+        double bar = (h - 40) * value / 100 * step / 20;
+        ctx.set("fillStyle", "hsl(" + std::to_string(200 + 12 * i) + ", 70%, 55%)");
+        ctx.call("fillRect", 20 + i * (w - 40) / n, h - 20 - bar, (w - 40) / n - 6, bar);
+        js::await(js::sleep(16));
+    }
+}
+std::cout << "done" << std::endl;
+</script>
+
+<script type="text/x-c++" data-name="Threads" data-threads>
+// std::thread (tick "threads" above: needs the build with threads).
+// Threads compute; only the main thread talks to JavaScript.
+#include <atomic>
+#include <iostream>
+#include <thread>
+#include <vector>
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+double w = canvas["width"].as<double>();
+double h = canvas["height"].as<double>();
+
+const int workers = 4;
+std::vector<std::atomic<long>> progress(workers);
+std::atomic<int> finished{0};
+
+// counts the primes below `limit`, in slices
+void count_primes(int id, long limit) {
+    long found = 0;
+    for (long n = 2 + id; n < limit; n += workers) {
+        bool prime = true;
+        for (long d = 2; d * d <= n; ++d) if (n % d == 0) { prime = false; break; }
+        found += prime;
+        if ((n & 1023) < workers) progress[id] = 100 * n / limit;
+    }
+    progress[id] = 100;
+    std::cout << "thread " << id << ": " << found << " primes" << std::endl;
+    ++finished;
+}
+
+js::val on_frame;
+void frame(double) {
+    ctx.set("fillStyle", "#1e1e1e");
+    ctx.call("fillRect", 0, 0, w, h);
+    for (int i = 0; i < workers; ++i) {
+        ctx.set("fillStyle", "hsl(" + std::to_string(90 * i) + ", 70%, 55%)");
+        ctx.call("fillRect", 20, 40 + 70 * i, (w - 40) * progress[i] / 100.0, 40);
+    }
+    if (finished < workers) js::global().call("requestAnimationFrame", on_frame);
+    else std::cout << "all threads are done" << std::endl;
+}
+on_frame = js::callback(frame);
+
+// the threads start in a callback, when this code is loaded
+js::global().call("setTimeout", js::callback([] {
+    for (int i = 0; i < workers; ++i) std::thread(count_primes, i, 3000000L).detach();
+    js::global().call("requestAnimationFrame", on_frame);
+}), 0);
+</script>
+
+<script type="module">
+// Where the runtime is: next to this page when served from the repo, or a
+// CDN URL of the npm package (https://cdn.jsdelivr.net/npm/cppjs@<version>/dist/cppjs.js).
+const CPPJS_URL = '../dist/cppjs.js';
+
+const $ = (id) => document.getElementById(id);
+const output = $('output'), status = $('status');
+const threads = new URLSearchParams(location.search).has('threads');
+$('threads').checked = threads;
+$('threads').onchange = () => { location.search = $('threads').checked ? '?threads' : ''; };
+
+function print(text, kind = '') {
+    const line = document.createElement('div');
+    line.className = kind;
+    line.textContent = text;
+    output.append(line);
+    output.scrollTop = output.scrollHeight;
+}
+function setStatus(text, kind = '') {
+    status.textContent = text;
+    status.className = kind;
+}
+
+// ---- the editor: CodeMirror from a CDN, a plain textarea without it ----
+const examples = [...document.querySelectorAll('script[type="text/x-c++"]')]
+    .filter((s) => threads || !('threads' in s.dataset))
+    .map((s) => ({ name: s.dataset.name, code: s.textContent.trim() + '\n' }));
+let getCode, setCode;
+try {
+    const [{ EditorView, basicSetup }, { cpp }, { keymap }, { Prec }, { HighlightStyle, syntaxHighlighting }, { tags: t }] =
+        await Promise.all([
+            import('https://esm.sh/codemirror@6.0.1'),
+            import('https://esm.sh/@codemirror/lang-cpp@6'),
+            import('https://esm.sh/@codemirror/view@6'),
+            import('https://esm.sh/@codemirror/state@6'),
+            import('https://esm.sh/@codemirror/language@6'),
+            import('https://esm.sh/@lezer/highlight@1'),
+        ]);
+    // VS Code Dark+
+    const theme = EditorView.theme({
+        '&': { color: '#d4d4d4', backgroundColor: '#1e1e1e', fontSize: '13px' },
+        '.cm-content': { caretColor: '#aeafad', fontFamily: 'ui-monospace, Menlo, Consolas, monospace' },
+        '.cm-gutters': { backgroundColor: '#1e1e1e', color: '#858585', border: 'none' },
+        '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: '#2a2d2e' },
+        '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: '#264f78' },
+        '.cm-cursor': { borderLeftColor: '#aeafad' },
+    }, { dark: true });
+    const colors = HighlightStyle.define([
+        { tag: [t.keyword, t.modifier, t.bool, t.null, t.self], color: '#569cd6' },
+        { tag: [t.controlKeyword, t.processingInstruction, t.meta], color: '#c586c0' },
+        { tag: [t.string, t.character], color: '#ce9178' },
+        { tag: t.number, color: '#b5cea8' },
+        { tag: t.comment, color: '#6a9955' },
+        { tag: [t.typeName, t.namespace, t.className], color: '#4ec9b0' },
+        { tag: [t.function(t.variableName), t.function(t.propertyName)], color: '#dcdcaa' },
+        { tag: [t.variableName, t.propertyName], color: '#9cdcfe' },
+    ]);
+    const view = new EditorView({
+        parent: $('editor'),
+        extensions: [
+            Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => (run(), true) }])),
+            basicSetup, cpp(), theme, syntaxHighlighting(colors),
+        ],
+    });
+    getCode = () => view.state.doc.toString();
+    setCode = (code) => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: code } });
+} catch (e) {
+    console.warn('no CodeMirror, using a textarea', e);
+    const area = document.createElement('textarea');
+    area.spellcheck = false;
+    area.onkeydown = (event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') run(); };
+    $('editor').append(area);
+    getCode = () => area.value;
+    setCode = (code) => { area.value = code; };
+}
+for (const example of examples) {
+    $('examples').add(new Option(example.name));
+}
+$('examples').onchange = () => setCode(examples[$('examples').selectedIndex].code);
+setCode(examples[0].code);
+
+// ---- the runtime ----
+// C++ cannot define a thing twice, so every run gets a runtime of its own
+// (starting one again is fast: the browser has the files).
+let createCppJs = null;
+let current = null;  // the runtime of the running code
+let next = null;     // a promise: the runtime of the next run
+let info = '';
+
+function prepare() {
+    const start = performance.now();
+    next = createCppJs({
+        threads,
+        print: (line) => print(line),
+        printErr: (line) => print(line, 'err'),
+    }).then((cpp) => {
+        info = `started in ${((performance.now() - start) / 1000).toFixed(1)} s · threads: ${cpp.threads ? 'yes' : 'no'} · js::await (JSPI): ${cpp.jspi ? 'yes' : 'no'}`;
+        return cpp;
+    });
+    return next;
+}
+
+function stop() {
+    current?.terminate();
+    current = null;
+    $('stop').disabled = true;
+    const canvas = $('canvas');
+    canvas.replaceWith(canvas.cloneNode());  // a clean canvas without listeners
+}
+
+async function run() {
+    if ($('run').disabled) return;
+    $('run').disabled = true;
+    stop();
+    output.textContent = '';
+    setStatus('starting C++...', 'busy');
+    try {
+        const cpp = current = await next;
+        prepare().catch(() => {});
+        $('stop').disabled = false;
+        setStatus('running', 'busy');
+        const start = performance.now();
+        let state = 'compiled and ran';
+        try {
+            // (compiling blocks the page: let it show the status first)
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            await cpp.execAsync(getCode());
+        } catch (e) {
+            if (current !== cpp) return;  // stopped
+            state = e.kind === 'compile' ? 'compile error' : 'error';
+            print(e.kind ? e.message : String(e), 'err');
+        }
+        if (current === cpp) {
+            setStatus(`${state} in ${Math.round(performance.now() - start)} ms · ${info}`, state.includes('error') ? 'failed' : '');
+        }
+    } catch (e) {
+        setStatus(`cppjs failed to start: ${e.message ?? e}`, 'failed');
+        print(String(e.message ?? e), 'err');
+    } finally {
+        $('run').disabled = false;
+    }
+}
+
+$('run').onclick = run;
+$('stop').onclick = () => { stop(); setStatus(`stopped · ${info}`); };
+
+const ready = (async () => {
+    try {
+        ({ createCppJs } = await import(CPPJS_URL));
+        await prepare();
+        setStatus(`ready · ${info}`);
+        $('run').disabled = false;
+    } catch (e) {
+        setStatus(`cppjs failed to start: ${e.message ?? e}`, 'failed');
+        print(String(e.message ?? e), 'err');
+        throw e;
+    }
+})();
+ready.catch(() => {});
+
+// for tests and the console
+window.demo = { ready, run, stop, getCode, setCode, examples };
+</script>
+</body>
+</html>

@@ -5,9 +5,13 @@
 //   cpp.exec('int add(int a, int b) { return a + b; }');
 //   cpp.eval('add(1, 2)');          // 3
 //   cpp.function('add')(1, 2);      // 3
+//
+// C++ calls JavaScript with the header cppjs.hpp (js::val, js::callback,
+// js::await), which every runtime has included.
 
-// kind: 'compile' (message: clang's diagnostics) or 'exception' (an uncaught
-// C++ exception, message: its type and what())
+// kind: 'compile' (message: clang's diagnostics), 'exception' (an uncaught
+// C++ exception, message: its type and what()) or 'crash' (a trap in wasm;
+// the runtime is unusable afterwards)
 export class CppError extends Error {
     constructor(kind, message) {
         super(message);
@@ -39,8 +43,8 @@ export async function createCppJs(options = {}) {
     if (threads && typeof SharedArrayBuffer === 'undefined') {
         throw new Error(
             'cppjs: threads need SharedArrayBuffer, which a page only has when it is cross-origin isolated ' +
-            '(served with "Cross-Origin-Opener-Policy: same-origin" and "Cross-Origin-Embedder-Policy: require-corp"). ' +
-            'Use createCppJs({threads: false}) or send these headers.'
+            '(served with the headers "Cross-Origin-Opener-Policy: same-origin" and ' +
+            '"Cross-Origin-Embedder-Policy: require-corp"). Send these headers or use createCppJs({threads: false}).'
         );
     }
     const print = options.print ?? ((line) => console.log(line));
@@ -49,13 +53,13 @@ export async function createCppJs(options = {}) {
     // stderr of clang while it compiles an exec: the message of a compile error
     let diagnostics = null;
 
-    const runtimeUrl = new URL(threads ? './cppjs-runtime.mt.js' : './cppjs-runtime.js', import.meta.url);
-    const { default: createRuntime } = await import(/* @vite-ignore */ /* webpackIgnore: true */ runtimeUrl.href);
     // the files next to this one (in node: as paths)
     const locateFile = (file) => {
         const url = new URL(file, import.meta.url);
         return url.protocol === 'file:' ? decodeURIComponent(url.pathname) : url.href;
     };
+    const runtimeUrl = new URL(threads ? './cppjs-runtime.mt.js' : './cppjs-runtime.js', import.meta.url);
+    const { default: createRuntime } = await import(/* @vite-ignore */ /* webpackIgnore: true */ runtimeUrl.href);
     const Module = await createRuntime({
         locateFile,
         print,
@@ -70,31 +74,39 @@ export async function createCppJs(options = {}) {
     });
     const { Emval } = Module;
 
-    function toError(e) {
-        if (e instanceof WebAssembly.Exception) {
-            try {
-                const [type, message] = Module.getExceptionMessage(e);
-                Module.decrementExceptionRefcount(e);
-                return new CppError('exception', message ? `${type}: ${message}` : type);
-            } catch {
-                // not a C++ exception
-            }
-        }
-        return e;
-    }
-    Module.cppjsError = toError;
+    // the C++ exception the runtime caught last
+    Module.cppjsTakeException = () => {
+        const [type, what] = Module.cppjsException;
+        Module.cppjsException = null;
+        return new CppError('exception', what ? `${type}: ${what}` : type);
+    };
     Module.cppjsBegin = () => {
         diagnostics?.forEach(printErr);
         diagnostics = null;
     };
+    // constructors of the modules clang makes, run by the runtime (tools/defer_ctors.py)
+    Module.cppjsCtors = [];
 
-    // JSPI: js::await in C++ calls this import, which suspends the wasm stack
+    // interrupt(): every js::await that waits now throws
+    let interrupted, rejectInterrupted;
+    const armInterrupt = () => {
+        interrupted = new Promise((_, reject) => (rejectInterrupted = reject));
+        interrupted.catch(() => {});
+    };
+    armInterrupt();
+    const interrupt = (message = 'interrupted') => {
+        rejectInterrupted(message);
+        armInterrupt();
+    };
+
+    // JSPI: js::await in C++ calls `settle`, which suspends the wasm stack;
+    // execAsync enters wasm through `processAsync`, which returns a promise
     const jspi = typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
     let processAsync = null;
     if (jspi) {
         const settle = new WebAssembly.Suspending(async (promise) => {
             try {
-                return Emval.toHandle({ value: await Emval.toValue(promise) });
+                return Emval.toHandle({ value: await Promise.race([Emval.toValue(promise), interrupted]) });
             } catch (error) {
                 return Emval.toHandle({ error });
             }
@@ -102,22 +114,10 @@ export async function createCppJs(options = {}) {
         Module.wasmTable.set(Module._cppjs_await_slot_ptr(), Module.convertJsFunctionToWasm(settle, 'pp'));
         processAsync = WebAssembly.promising(Module.wasmTable.get(Module._cppjs_process_async_ptr()));
     }
-    // constructors of the modules clang makes, run by the runtime (see build.sh)
-    Module.cppjsCtors = [];
-
-    function withString(text, f) {
-        const ptr = Module.stringToNewUTF8(text);
-        try {
-            return f(ptr);
-        } finally {
-            Module._free(ptr);
-        }
-    }
 
     const argv = [...CLANG_ARGS, ...(threads ? ['-pthread'] : []), ...(options.args ?? [])];
-    const argvPtrs = argv.map((arg) => Module.stringToNewUTF8(arg));
     const argvPtr = Module._malloc(4 * (argv.length + 1));
-    new Uint32Array(Module.HEAPU8.buffer, argvPtr, argv.length + 1).set([...argvPtrs, 0]);
+    new Uint32Array(Module.HEAPU8.buffer, argvPtr, argv.length + 1).set([...argv.map((arg) => Module.stringToNewUTF8(arg)), 0]);
     if (!Module._cppjs_init(argvPtr, jspi)) {
         throw new Error('cppjs: could not create the C++ interpreter');
     }
@@ -126,30 +126,49 @@ export async function createCppJs(options = {}) {
     // numbers of the diagnostics those of `code`
     const wrap = (code) => `extern "C" void cppjs_begin(); cppjs_begin();\n#line 1 "input"\n${code}\n`;
 
-    function finish(status) {
-        const lines = diagnostics ?? [];
-        diagnostics = null;
-        if (status !== 0) {
-            throw new CppError('compile', lines.join('\n'));
+    // a trap in wasm (clang crashed, or the code did): nothing can be trusted any more
+    let crashed = null;
+    function start(code) {
+        if (crashed) {
+            throw new CppError('crash', `this C++ runtime crashed before (${crashed}); create a new one`);
         }
+        Module.cppjsCtors.length = 0;
+        diagnostics = [];
+        return Module.stringToNewUTF8(wrap(code));
     }
 
-    function fail(e) {
-        diagnostics?.forEach(printErr);
+    // status: what cppjs_process returned, or undefined and a JavaScript error
+    function finish(ptr, status, error) {
+        Module._free(ptr);
+        const lines = diagnostics ?? [];
         diagnostics = null;
-        return toError(e);
+        if (status === 1) {
+            throw new CppError('compile', lines.join('\n'));
+        }
+        lines.forEach(printErr);
+        if (status === 2) {
+            throw Module.cppjsTakeException();
+        }
+        if (error instanceof WebAssembly.RuntimeError) {
+            crashed = error.message;
+            throw new CppError('crash', `the C++ runtime crashed (${crashed}); it cannot be used any more, create a new one`);
+        }
+        if (status !== 0) {
+            throw error;
+        }
     }
 
     function exec(code) {
-        Module.cppjsCtors.length = 0;
-        diagnostics = [];
-        let status;
+        const ptr = start(code);
+        const stack = Module.stackSave();
+        let status, error;
         try {
-            status = withString(wrap(code), Module._cppjs_process);
+            status = Module._cppjs_process(ptr);
         } catch (e) {
-            throw fail(e);
+            Module.stackRestore(stack);
+            error = e;
         }
-        finish(status);
+        finish(ptr, status, error);
     }
 
     // one at a time: suspended stacks cannot be interleaved
@@ -159,25 +178,25 @@ export async function createCppJs(options = {}) {
             if (!processAsync) {
                 return exec(code);
             }
-            Module.cppjsCtors.length = 0;
-            diagnostics = [];
-            let status;
-            const ptr = Module.stringToNewUTF8(wrap(code));
+            const ptr = start(code);
+            let status, error;
             try {
                 status = await processAsync(ptr);
             } catch (e) {
-                throw fail(e);
-            } finally {
-                Module._free(ptr);
+                error = e;
             }
-            finish(status);
+            finish(ptr, status, error);
         });
         queue = run.catch(() => {});
         return run;
     }
 
+    // (a named function, not a lambda: clang's interpreter can crash on a
+    // lambda in a statement of the form `a::b(...)(...)` or `a::b(...)`)
+    let evals = 0;
     function evaluate(expression) {
-        exec(`cppjs::eval([] { return (${expression}); });`);
+        const name = `cppjs_eval_${evals++}`;
+        exec(`static auto ${name}() { return (${expression}); }\ncppjs::eval(${name});`);
         const value = Module.cppjsResult;
         Module.cppjsResult = undefined;
         return value;
@@ -186,11 +205,21 @@ export async function createCppJs(options = {}) {
     exec('#include <cppjs.hpp>');
 
     return {
+        // runs C++ code: declarations and statements; what it declares stays
         exec,
+        // the same as a promise; the code may wait for promises with js::await
         execAsync,
+        // the value of a C++ expression (number, bool, string, js::val)
         eval: evaluate,
         // a C++ function as a JavaScript function (compiled once)
         function: (name) => evaluate(`js::callback(${name})`),
+        interrupt,
+        // the end of this runtime: waiting code is interrupted, and the
+        // functions made with js::callback do nothing from now on
+        terminate: () => {
+            Module.cppjsTerminated = true;
+            interrupt('terminated');
+        },
         FS: Module.FS,
         Module,
         threads,
