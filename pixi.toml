@@ -1,0 +1,57 @@
+# cppjs: interpreted C++ in the browser with a C++ <-> JavaScript bridge.
+#
+#   pixi run build      # dist/cppjs.{js,wasm,data} + dist/libclangCppInterOp.so
+#   pixi run serve      # http://localhost:8765/demo/
+#   pixi run test       # tests in headless chromium
+#   pixi run npm-pack   # what the npm package would contain (nothing is published)
+#
+# Environments: `default` = native tools (emscripten, node, playwright);
+# `host` = what cppjs is linked against (emscripten-wasm32, cannot run here:
+# the task `envs` installs it with `pixi install --platform`).
+[workspace]
+name = "cppjs"
+channels = ["https://prefix.dev/emscripten-forge/7x-experimental", "conda-forge"]
+platforms = ["osx-arm64", "linux-64", "emscripten-wasm32"]
+
+[feature.dev]
+platforms = ["osx-arm64", "linux-64"]
+
+[feature.dev.dependencies]
+python = "3.14.*"
+emscripten-core = "==7.0.5"
+nodejs = "*"
+playwright = "*"
+
+[feature.host]
+platforms = ["emscripten-wasm32"]
+
+[feature.host.dependencies]
+emscripten-abi = { version = "==7.0.5", build = "nothreads_*" }
+cppinterop = "2.0.*"
+# clang's resource dir (lib/clang/23/include), shipped in cppjs.data
+clangdev-static = "==23.1.2"
+
+[environments]
+default = ["dev"]
+host = { features = ["host"], no-default-feature = true }
+
+[tasks.envs]
+description = "Install the emscripten-wasm32 host environment"
+cmd = "pixi install -e host --platform emscripten-wasm32"
+
+[tasks.build]
+description = "Build the runtime into dist/"
+depends-on = ["envs"]
+cmd = "bash build.sh $PIXI_PROJECT_ROOT/.pixi/envs/host $PIXI_PROJECT_ROOT/dist"
+
+[tasks.serve]
+description = "Serve the project folder: http://localhost:8765/demo/"
+cmd = "python -m http.server 8765 --bind 127.0.0.1"
+
+[tasks.test]
+description = "Run the tests in headless chromium"
+cmd = "node tests/run.mjs"
+
+[tasks.npm-pack]
+description = "List what the npm package would contain"
+cmd = "npm pack --dry-run"

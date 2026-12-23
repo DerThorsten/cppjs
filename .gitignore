@@ -1,0 +1,7 @@
+.pixi/
+dist/
+site/
+output/
+node_modules/
+*.tgz
+__pycache__/

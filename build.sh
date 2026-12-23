@@ -1,0 +1,55 @@
+#!/bin/bash
+# Build the cppjs runtime.
+#
+#   build.sh <host prefix> <out dir> [threads]
+#
+# <host prefix>: an emscripten-wasm32 environment with cppinterop and
+# clangdev-static, in the flavor to build (threads: the emscripten-mt
+# packages). Writes cppjs.js and cppjs-runtime[.mt].{js,wasm,data} and
+# libclangCppInterOp[.mt].so into <out dir>.
+set -euo pipefail
+
+HOST_PREFIX="$1"
+OUT="$2"
+THREADS="${3:-}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+SUFFIX=""
+FLAGS=()
+if [ "${THREADS}" = "threads" ]; then
+    SUFFIX=".mt"
+    # workers are started with the runtime: a thread created later in a
+    # synchronous call cannot wait for a new worker. The page may set
+    # Module.pthreadPoolSize (createCppJs({threadPoolSize})).
+    FLAGS+=(-pthread "-sPTHREAD_POOL_SIZE=Module.pthreadPoolSize||4")
+fi
+
+SYSROOT="$(em-config CACHE)/sysroot"
+STAGE="${OUT}/.stage${SUFFIX}"
+mkdir -p "${OUT}"
+python3 "${HERE}/tools/stage_headers.py" "${SYSROOT}/include" "${HOST_PREFIX}/lib/clang/23" "${HERE}/src/cppjs.hpp" "${STAGE}"
+
+# the interpreter, a side module the runtime loads when it starts
+cp "${HOST_PREFIX}/lib/libclangCppInterOp.so" "${OUT}/libclangCppInterOp${SUFFIX}.so"
+
+em++ "${HERE}/src/cppjs.cpp" -o "${OUT}/cppjs-runtime${SUFFIX}.js" \
+    -std=c++20 -O2 -fwasm-exceptions -msimd128 \
+    -I"${HOST_PREFIX}/include" \
+    "${OUT}/libclangCppInterOp${SUFFIX}.so" \
+    -lembind \
+    -sMAIN_MODULE=1 \
+    -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createCppJsRuntime \
+    -sENVIRONMENT=web,worker,node \
+    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=32MB \
+    -sFORCE_FILESYSTEM=1 \
+    -sSUPPORT_LONGJMP=wasm \
+    -sEXPORTED_RUNTIME_METHODS=FS,ENV,Emval,wasmTable,convertJsFunctionToWasm,stringToNewUTF8,HEAPU8,getExceptionMessage,decrementExceptionRefcount \
+    -sEXPORTED_FUNCTIONS=_malloc,_free \
+    --preload-file "${STAGE}/include@/include" \
+    --preload-file "${STAGE}/lib@/lib" \
+    "${FLAGS[@]+"${FLAGS[@]}"}"
+
+python3 "${HERE}/tools/defer_ctors.py" "${OUT}/cppjs-runtime${SUFFIX}.js"
+rm -rf "${STAGE}"
+cp "${HERE}/src/cppjs.js" "${OUT}/cppjs.js"
+ls -l "${OUT}"
