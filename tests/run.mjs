@@ -160,6 +160,53 @@ const apiTests = {
     },
 };
 
+// cpp.install: conda packages from the channel (they are downloaded from prefix.dev)
+const installTests = {
+    'install: header-only packages are found by #include': async () => {
+        const start = performance.now();
+        const added = await cpp.install(['nlohmann_json', 'xtensor']);
+        const seconds = ((performance.now() - start) / 1000).toFixed(1);
+        const names = added.map((p) => p.name);
+        assert(names.includes('nlohmann_json') && names.includes('xtensor') && names.includes('xtl'), names.join());
+        cpp.exec('#include <nlohmann/json.hpp>\nstd::string dumped = nlohmann::json::parse("{\\"a\\": [1, 2]}").dump();');
+        equal(cpp.eval('dumped'), '{"a":[1,2]}');
+        cpp.exec('#include <xtensor/containers/xarray.hpp>\n#include <xtensor/core/xmath.hpp>\nxt::xarray<double> grid = {{1.0, 2.0}, {3.0, 4.0}};\ndouble total = xt::sum(grid * 2.0)();');
+        equal(cpp.eval('total'), 20);
+        return `${names.join(', ')}: ${(added.reduce((sum, p) => sum + p.size, 0) / 1e6).toFixed(1)} MB in ${seconds} s`;
+    },
+    'install: shared libraries are loaded and called': async () => {
+        await cpp.install(['box2d', 'libzlib']);
+        assert(cpp.Module.LDSO.loadedLibsByName['libbox2d.so'], 'libbox2d.so is not loaded');
+        cpp.exec(`
+            #include <box2d/box2d.h>
+            #include <zlib.h>
+            b2WorldDef world_def = b2DefaultWorldDef();
+            world_def.gravity = b2Vec2{0.0f, -10.0f};
+            b2WorldId world = b2CreateWorld(&world_def);
+            b2BodyDef body_def = b2DefaultBodyDef();
+            body_def.type = b2_dynamicBody;
+            body_def.position = b2Vec2{0.0f, 4.0f};
+            b2BodyId body = b2CreateBody(world, &body_def);
+            b2Polygon box = b2MakeBox(1.0f, 1.0f);
+            b2ShapeDef shape_def = b2DefaultShapeDef();
+            b2CreatePolygonShape(body, &shape_def, &box);
+            for (int i = 0; i < 60; ++i) b2World_Step(world, 1.0f / 60.0f, 4);
+            double fallen = 4.0 - b2Body_GetPosition(body).y;
+            double crc = crc32(0L, (const unsigned char*)"hello", 5);
+        `);
+        const fallen = cpp.eval('fallen');  // 1 s of free fall with g = 10
+        assert(fallen > 4.9 && fallen < 5.2, `the box fell ${fallen} m`);
+        equal(cpp.eval('crc'), 907060870);
+    },
+    'install: the flavor of the runtime, nothing twice, an unknown package': async () => {
+        const abi = cpp.installed.find((p) => p.name === 'emscripten-abi');
+        assert(abi.build.startsWith(cpp.threads ? 'pthreads' : 'nothreads'), abi.build);
+        equal((await cpp.install(['box2d'])).length, 0);
+        const e = await thrown(() => cpp.install(['this-package-does-not-exist']));
+        assert(e.message.includes('No candidates were found'), e.message);
+    },
+};
+
 // last: the runtime is unusable afterwards
 const crashTest = {
     'a trap is a CppError, the runtime refuses to go on': async () => {
@@ -201,6 +248,17 @@ const threadTests = {
             int join_thread() { int value = 0; std::thread t([&] { value = 7; }); t.join(); return value; }
         `);
         equal(cpp.function('join_thread')(), 7);
+    },
+    'a thread calls an installed shared library': async () => {
+        cpp.exec(`
+            std::atomic<int> thread_crc{0};
+            void crc_in_thread() {
+                std::thread t([] { thread_crc = (int)crc32(0L, (const unsigned char*)"hello", 5); });
+                t.join();
+            }
+        `);
+        cpp.function('crc_in_thread')();
+        equal(cpp.eval('thread_crc.load()'), 907060870);
     },
     'JavaScript in a thread is an error, not a crash': async () => {
         cpp.exec(`
@@ -273,7 +331,7 @@ async function apiSuite(browser, base, threads) {
         }, threads);
         return `createCppJs ${times[0]} ms, first exec ${times[1]} ms, exec with <vector> <string> <iostream> ${times[2]} ms`;
     });
-    for (const [name, f] of Object.entries({ ...apiTests, ...(threads ? threadTests : {}), ...crashTest })) {
+    for (const [name, f] of Object.entries({ ...apiTests, ...installTests, ...(threads ? threadTests : {}), ...crashTest })) {
         await test(`[${label}] ${name}`, () => page.evaluate(f));
     }
     await test(`[${label}] no uncaught errors in the page`, async () => {
@@ -367,6 +425,24 @@ async function demoSuite(browser, url, threads, label = threads ? 'threads demo'
             }
         });
     }
+    // conda packages, installed by the page before the code runs (cpp.install)
+    const installLog = (log) => `${/solved in .*/.exec(log)?.[0]}; ${/done in .*/.exec(log)?.[0]}`;
+    await test(`[${label}] packages: a header-only library is installed and included`, async () => {
+        await choose('Packages: JSON');
+        await until('the print', async () => (await outputText(page)).includes('"title": "bars from JSON"'), 120000);
+        const log = await outputText(page);
+        if (!log.includes('nlohmann_json 3.')) throw new Error(log);
+        return installLog(log);
+    });
+    await test(`[${label}] packages: a shared library is installed, loaded and called`, async () => {
+        await choose('Packages: Box2D');
+        await until('the print', async () => (await outputText(page)).includes('after 90 steps'), 120000);
+        const first = await canvasSum(page);
+        await until('another frame', async () => (await canvasSum(page)) !== first);
+        const log = await outputText(page);
+        await page.click('#stop');
+        return `${installLog(log)}; ${/\d+ boxes fall.*/.exec(log)?.[0]}`;
+    });
     await page.close();
 }
 

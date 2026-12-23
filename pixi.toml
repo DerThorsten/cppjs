@@ -20,6 +20,7 @@ platforms = ["osx-arm64", "linux-64"]
 python = "3.14.*"
 emscripten-core = "==7.0.5"
 nodejs = "*"
+esbuild = "*"
 playwright = "*"
 
 [feature.host]
@@ -49,9 +50,15 @@ host-mt = { features = ["host-mt"], no-default-feature = true }
 description = "Install the emscripten-wasm32 host environment"
 cmd = "pixi install -e host --platform emscripten-wasm32"
 
+# What `cpp.install` loads when it is first called: mambajs from npm in one
+# file, with the wasm of its archive reader next to it.
+[tasks.mambajs]
+description = "Bundle mambajs: dist/mambajs.js + dist/unpack.wasm"
+cmd = '''npm install --no-save --no-package-lock --no-audit --no-fund @emscripten-forge/mambajs@0.26.0 @emscripten-forge/untarjs@6.0.0 && esbuild src/mambajs.js --bundle --format=esm --loader:.wasm=file --asset-names=[name] --external:fs --external:path --external:crypto '--define:__dirname=""' --log-level=warning --outfile=dist/mambajs.js'''
+
 [tasks.build]
 description = "Build the runtime into dist/"
-depends-on = ["envs"]
+depends-on = ["envs", "mambajs"]
 cmd = "bash build.sh $PIXI_PROJECT_ROOT/.pixi/envs/host $PIXI_PROJECT_ROOT/dist"
 
 [tasks.build-threads]

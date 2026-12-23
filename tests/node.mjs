@@ -2,6 +2,7 @@
 //
 //   node tests/node.mjs <folder with cppjs.js> [threads] [folder with libclangCppInterOp.so]
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -39,6 +40,19 @@ if (cpp.jspi) {
 if (threads) {
     cpp.exec('#include <thread>\n#include <atomic>\nstd::atomic<int> sum{0};\nstd::thread worker([] { for (int i = 1; i <= 100; ++i) sum += i; });\nworker.join();');
     assert.equal(cpp.eval('sum.load()'), 5050);
+}
+// cpp.install, where the bundle of mambajs is there (not in the conda package):
+// a header-only library and a shared library from the channel (downloads)
+if (existsSync(resolve(folder, 'mambajs.js'))) {
+    const added = await cpp.install(['nlohmann_json', 'libzlib']);
+    cpp.exec('#include <nlohmann/json.hpp>\n#include <zlib.h>\nint size = nlohmann::json::parse("[1, 2, 3]").size();\ndouble crc = crc32(0L, (const unsigned char*)"hello", 5);');
+    assert.equal(cpp.eval('size'), 3);
+    assert.equal(cpp.eval('crc'), 907060870);
+    if (threads) {
+        cpp.exec('std::atomic<int> thread_crc{0};\nstd::thread caller([] { thread_crc = (int)crc32(0L, (const unsigned char*)"hello", 5); });\ncaller.join();');
+        assert.equal(cpp.eval('thread_crc.load()'), 907060870);
+    }
+    console.log(`install: ${added.map((p) => `${p.name} ${p.version}`).join(', ')}`);
 }
 console.log('ok');
 process.exit(0);

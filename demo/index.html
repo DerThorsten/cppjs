@@ -12,7 +12,8 @@
   header { display: flex; gap: .6rem; align-items: center; padding: .5rem .8rem; background: var(--panel); border-bottom: 1px solid var(--border); }
   header h1 { font-size: 1rem; margin: 0 .6rem 0 0; }
   header a { color: var(--dim); margin-left: auto; }
-  button, select { font: inherit; color: var(--fg); background: #3a3d41; border: 1px solid var(--border); border-radius: 3px; padding: .25rem .7rem; }
+  button, select, #packages { font: inherit; color: var(--fg); background: #3a3d41; border: 1px solid var(--border); border-radius: 3px; padding: .25rem .7rem; }
+  #packages { width: 16rem; }
   button { cursor: pointer; }
   button#run { background: var(--accent); border-color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
@@ -38,6 +39,7 @@
   <select id="examples" title="Examples"></select>
   <button id="run" disabled title="Ctrl/Cmd+Enter">Run</button>
   <button id="stop" disabled>Stop</button>
+  <input id="packages" placeholder="conda packages: box2d xtensor" title="conda packages to install before the code runs (cpp.install)">
   <label><input type="checkbox" id="threads"> threads</label>
   <a href="https://github.com/DerThorsten/cppjs">source</a>
 </header>
@@ -318,6 +320,106 @@ js::global().call("setTimeout", js::callback([] {
 }), 0);
 </script>
 
+<script type="text/x-c++" data-name="Packages: JSON" data-packages="nlohmann_json">
+// The packages in the field above are conda packages of the channel
+// emscripten-forge/7x-experimental. cpp.install() (mambajs) solves, downloads
+// and unpacks them in this page before the code runs: here a header-only
+// library, found by #include.
+#include <nlohmann/json.hpp>
+#include <iostream>
+#include <string>
+
+auto data = nlohmann::json::parse(R"({"title": "bars from JSON", "values": [3, 7, 4, 9, 6, 2, 8]})");
+data["count"] = data["values"].size();
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+double w = canvas["width"].as<double>();
+double h = canvas["height"].as<double>();
+ctx.set("fillStyle", "#1e1e1e");
+ctx.call("fillRect", 0, 0, w, h);
+
+int i = 0;
+double bar = w / data["count"].get<int>();
+for (double value : data["values"]) {
+    ctx.set("fillStyle", "hsl(" + std::to_string(40 * i) + ", 80%, 60%)");
+    ctx.call("fillRect", i * bar + 6, h - 20 - value * 30, bar - 12, value * 30);
+    ++i;
+}
+ctx.set("fillStyle", "white");
+ctx.set("font", "18px sans-serif");
+ctx.call("fillText", data["title"].get<std::string>(), 12, 28);
+
+std::cout << data.dump(2) << std::endl;
+</script>
+
+<script type="text/x-c++" data-name="Packages: Box2D" data-packages="box2d">
+// A conda package with a shared library: box2d has libbox2d.so and its
+// headers. cpp.install() loads the library, the code below calls it.
+#include <box2d/box2d.h>
+#include <iostream>
+#include <string>
+#include <vector>
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+double w = canvas["width"].as<double>();
+double h = canvas["height"].as<double>();
+const float scale = 30;   // pixels per meter: the canvas is 16 m x 12 m
+const float half = 0.4f;  // half the side of a box
+
+b2WorldDef world_def = b2DefaultWorldDef();
+world_def.gravity = b2Vec2{0.0f, 10.0f};  // y points down, as on the canvas
+b2WorldId world = b2CreateWorld(&world_def);
+
+b2BodyId add_box(float x, float y, float half_width, float half_height, bool moves) {
+    b2BodyDef def = b2DefaultBodyDef();
+    if (moves) def.type = b2_dynamicBody;
+    def.position = b2Vec2{x, y};
+    b2BodyId body = b2CreateBody(world, &def);
+    b2Polygon box = b2MakeBox(half_width, half_height);
+    b2ShapeDef shape = b2DefaultShapeDef();
+    b2CreatePolygonShape(body, &shape, &box);
+    return body;
+}
+
+add_box(8, 12.5f, 8, 0.5f, false);    // the ground
+add_box(-0.5f, 6, 0.5f, 20, false);   // two walls
+add_box(16.5f, 6, 0.5f, 20, false);
+add_box(8, 8, 2.5f, 0.2f, false);     // a shelf
+
+std::vector<b2BodyId> boxes;
+for (int i = 0; i < 48; ++i) {
+    boxes.push_back(add_box(2.0f + (i % 8) * 1.6f + 0.07f * i, -1.0f - (i / 8) * 1.5f, half, half, true));
+}
+
+js::val on_frame;
+int frames = 0;
+void frame(double time) {
+    b2World_Step(world, 1.0f / 60.0f, 4);
+    ctx.set("fillStyle", "#1e1e1e");
+    ctx.call("fillRect", 0, 0, w, h);
+    ctx.set("fillStyle", "#555");
+    ctx.call("fillRect", 5.5 * scale, 7.8 * scale, 5 * scale, 0.4 * scale);
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        b2Vec2 p = b2Body_GetPosition(boxes[i]);
+        ctx.call("save");
+        ctx.call("translate", p.x * scale, p.y * scale);
+        ctx.call("rotate", b2Rot_GetAngle(b2Body_GetRotation(boxes[i])));
+        ctx.set("fillStyle", "hsl(" + std::to_string(7 * i) + ", 80%, 60%)");
+        ctx.call("fillRect", -half * scale, -half * scale, 2 * half * scale, 2 * half * scale);
+        ctx.call("restore");
+    }
+    if (++frames == 90) std::cout << "after 90 steps the first box is at y = " << b2Body_GetPosition(boxes[0]).y << " m" << std::endl;
+    js::global().call("requestAnimationFrame", on_frame);
+}
+on_frame = js::callback(frame);
+js::global().call("requestAnimationFrame", on_frame);
+
+b2Version version = b2GetVersion();
+std::cout << boxes.size() << " boxes fall, simulated by Box2D " << version.major << "." << version.minor << "." << version.revision << std::endl;
+</script>
+
 <script type="module">
 // Where the runtime is: next to this page when served from the repo, or a
 // CDN URL of the npm package (https://cdn.jsdelivr.net/npm/cppjs@<version>/dist/cppjs.js).
@@ -357,7 +459,7 @@ function setStatus(text, kind = '') {
 // ---- the editor: CodeMirror from a CDN, a plain textarea without it ----
 const examples = [...document.querySelectorAll('script[type="text/x-c++"]')]
     .filter((s) => threads || !('threads' in s.dataset))
-    .map((s) => ({ name: s.dataset.name, code: s.textContent.trim() + '\n' }));
+    .map((s) => ({ name: s.dataset.name, code: s.textContent.trim() + '\n', packages: s.dataset.packages ?? '' }));
 let getCode, setCode;
 try {
     const [{ EditorView, basicSetup }, { cpp }, { keymap }, { Prec }, { HighlightStyle, syntaxHighlighting }, { tags: t }] =
@@ -409,7 +511,11 @@ try {
 for (const example of examples) {
     $('examples').add(new Option(example.name));
 }
-$('examples').onchange = () => setCode(examples[$('examples').selectedIndex].code);
+$('examples').onchange = () => {
+    const example = examples[$('examples').selectedIndex];
+    setCode(example.code);
+    $('packages').value = example.packages;  // conda packages the example needs
+};
 setCode(examples[0].code);
 
 // ---- the runtime ----
@@ -455,6 +561,14 @@ async function run() {
         const start = performance.now();
         let state = 'compiled and ran';
         try {
+            // conda packages (cpp.install, mambajs): into this run's runtime
+            const specs = $('packages').value.split(/[\s,]+/).filter(Boolean);
+            if (specs.length) {
+                setStatus(`installing ${specs.join(', ')}...`, 'busy');
+                await cpp.install(specs, { log: (line) => print(line, 'info') });
+                if (current !== cpp) return;  // stopped
+                setStatus('running', 'busy');
+            }
             // (compiling blocks the page: let it show the status first)
             await new Promise((resolve) => setTimeout(resolve, 20));
             await cpp.execAsync(getCode());

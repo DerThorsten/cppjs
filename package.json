@@ -10,6 +10,9 @@
   },
   "files": [
     "dist/cppjs.js",
+    "dist/install.js",
+    "dist/mambajs.js",
+    "dist/unpack.wasm",
     "dist/cppjs-runtime*.js",
     "dist/cppjs-runtime*.wasm",
     "dist/cppjs-runtime*.data",

@@ -49,7 +49,7 @@ em++ "${HERE}/src/cppjs.cpp" -o "${OUT}/cppjs-runtime${SUFFIX}.js" \
     -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=32MB \
     -sFORCE_FILESYSTEM=1 \
     -sSUPPORT_LONGJMP=wasm \
-    -sEXPORTED_RUNTIME_METHODS=FS,ENV,Emval,wasmTable,convertJsFunctionToWasm,stringToNewUTF8,HEAPU8,stackSave,stackRestore \
+    -sEXPORTED_RUNTIME_METHODS=FS,ENV,Emval,wasmTable,convertJsFunctionToWasm,stringToNewUTF8,HEAPU8,stackSave,stackRestore,LDSO,promiseMap,wasmExports,addRunDependency,removeRunDependency \
     -sEXPORTED_FUNCTIONS=_malloc,_free \
     --preload-file "${STAGE}/include@/include" \
     --preload-file "${STAGE}/lib@/lib" \
@@ -57,5 +57,5 @@ em++ "${HERE}/src/cppjs.cpp" -o "${OUT}/cppjs-runtime${SUFFIX}.js" \
 
 python3 "${HERE}/tools/patch_runtime.py" "${OUT}/cppjs-runtime${SUFFIX}.js"
 rm -rf "${STAGE}"
-cp "${HERE}/src/cppjs.js" "${OUT}/cppjs.js"
+cp "${HERE}/src/cppjs.js" "${HERE}/src/install.js" "${OUT}/"
 ls -l "${OUT}"

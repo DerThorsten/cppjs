@@ -9,6 +9,8 @@
 // C++ calls JavaScript with the header cppjs.hpp (js::val, js::callback,
 // js::await), which every runtime has included.
 
+import { createInstall } from './install.js';
+
 // kind: 'compile' (message: clang's diagnostics), 'exception' (an uncaught
 // C++ exception, message: its type and what()) or 'crash' (a trap in wasm;
 // the runtime is unusable afterwards)
@@ -204,6 +206,7 @@ export async function createCppJs(options = {}) {
     }
 
     exec('#include <cppjs.hpp>');
+    const installed = [];
 
     return {
         // runs C++ code: declarations and statements; what it declares stays
@@ -221,6 +224,13 @@ export async function createCppJs(options = {}) {
             Module.cppjsTerminated = true;
             interrupt('terminated');
         },
+        // installs conda packages (['xtensor']) with what they need into the
+        // file system: their headers can be included, their shared libraries
+        // are loaded. Options: channels, log (a function that gets lines of
+        // progress). See install.js.
+        install: createInstall({ module: Module, threads, installed, mambajs: new URL('./mambajs.js', import.meta.url).href }),
+        // the conda packages that were installed
+        installed,
         FS: Module.FS,
         Module,
         threads,

@@ -37,6 +37,7 @@ A small emscripten main module (`src/cppjs.cpp`) is linked against [CppInterOp](
 | `await cpp.execAsync(code)` | the same, and the code may wait with `js::await` |
 | `cpp.eval(expression)` | the value of an expression (numbers, bool, strings, `js::val`) |
 | `cpp.function(name)` | a C++ function as a JavaScript function |
+| `await cpp.install(specs, {channels, log})` | installs conda packages into the running runtime (see "Packages at run time"); `cpp.installed`: what was installed |
 | `cpp.interrupt()` | ends a waiting `execAsync` |
 | `cpp.terminate()` | callbacks of this runtime do nothing from now on |
 | `cpp.FS`, `cpp.threads`, `cpp.jspi` | emscripten's file system; what this runtime can do |
@@ -62,6 +63,20 @@ A small emscripten main module (`src/cppjs.cpp`) is linked against [CppInterOp](
 `js::await` uses JSPI (`WebAssembly.Suspending`; Chrome 137+, Firefox 139+, node 24+), not Asyncify. It works in code started with `execAsync`. Elsewhere (in `exec`, in a callback called by JavaScript, in a browser without JSPI) it throws an exception that says so; `promise.call("then", js::callback(...))` works everywhere.
 
 One limit: a call cannot wait inside an inline function or a template in the same `exec` that first uses it (emscripten calls those through JavaScript). Lambdas and normal functions are fine.
+
+## Packages at run time
+
+```js
+await cpp.install(['nlohmann_json', 'box2d'], { log: console.log });
+cpp.exec('#include <nlohmann/json.hpp>\n#include <box2d/box2d.h>');
+cpp.eval('b2GetVersion().major'); // 3
+```
+
+`cpp.install` gives the work to [mambajs](https://github.com/emscripten-forge/mambajs) (0.26.0, bundled into `dist/mambajs.js` + `dist/unpack.wasm` by `pixi run mambajs` and loaded on the first call): it solves the specs against the channels (default: `emscripten-forge/7x-experimental` and `conda-forge`), downloads the packages and unpacks them into the file system, whose root is the conda prefix: headers land in `/include`, where `#include` looks, libraries in `/lib`. `src/install.js` (the same file in rjs and luajs) adds what mambajs does not do: `emscripten-abi` is pinned to the flavor of the runtime (a runtime with threads gets packages built with threads), and the shared libraries of the new packages (`lib/*.so`) are loaded right away, with the C library's `dlopen`, so that their functions can be called (also from a `std::thread`) without a link step.
+
+It returns the packages it installed (`[{name, version, build, size, seconds}]`) and rejects with the solver's message if the specs cannot be solved. In the demo: the field next to the Run button and the examples "Packages: JSON" (header-only) and "Packages: Box2D" (a shared library); `nlohmann_json` + `box2d` + `xtensor` + `libzlib` are 1.5 MB and take about a second.
+
+Limits: nothing is removed or updated. A header that an `#include` did not find before the install is still not found after it (clang remembers the miss): install first, or start a new runtime. Packages that only have a static library (`.a`) cannot be used. The packages the runtime itself was built from (LLVM, cppinterop) are not known to the solver, so a package that needs another version of them is installed next to them and will not work.
 
 ## Threads
 
@@ -105,7 +120,6 @@ Headless Chromium on an Apple M-series laptop, files from the local server: `cre
 - A statement of the form `a::b(x)(lambda)` at the top level can crash clang (`js::global("setTimeout")(js::callback(...))`); write `js::global().call("setTimeout", js::callback(...), 10)`.
 - Callbacks made with `js::callback` are never freed.
 - No conversion of containers (`std::vector` to an array), no classes exposed to JavaScript, no typed arrays without a copy.
-- No packages (other C++ libraries from emscripten-forge); the files of one can be put into `cpp.FS` by hand and loaded with `dlopen`.
 - wasm64, Safari (no JSPI: `js::await` is not there, the rest should work; not tested), Firefox (not tested).
 - The 93 MB side module is too big for some CDNs.
 

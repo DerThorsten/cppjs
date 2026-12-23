@@ -37,6 +37,8 @@ tests:
     files:
       exists:
       - lib_js/cppjs/cppjs.js
+      # (cpp.install also needs mambajs.js + unpack.wasm next to it; they are from npm, not in this package)
+      - lib_js/cppjs/install.js
       - include/cppjs.hpp
       - ${{ "lib_js/cppjs/cppjs-runtime.mt.wasm" if cxx_compiler == "emscripten-mt" else "lib_js/cppjs/cppjs-runtime.wasm" }}
 # libc++ can retain unused pthread symbols from LLVM's deferred std::async.
