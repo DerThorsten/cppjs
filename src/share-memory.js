@@ -6,10 +6,10 @@
 // library through this function first (tools/patch_runtime.py). For such a
 // module it
 // - rewrites the memory import to a shared one, and
-// - in a thread worker takes the data out: linked like this, a module writes
-//   the initial values of its global variables into the (shared) memory
-//   whenever it is instantiated, and every worker instantiates it again;
-//   that must only happen once, on the main thread.
+// - in a thread worker takes the data and the start function out: linked
+//   like this, a module writes the initial values of its global variables
+//   into the (shared) memory whenever it is instantiated, and every worker
+//   instantiates it again; that must only happen once, on the main thread.
 Module['cppjsPatchModule'] = (binary, name) => {
     if (binary instanceof WebAssembly.Module || !/incr_module_\d+\.wasm$/.test(name)) {
         return binary;
@@ -75,7 +75,8 @@ Module['cppjsPatchModule'] = (binary, name) => {
         const end = start + size;
         if (id === 2) {
             parts.push(...(shareMemory(start, end) ?? [bytes.subarray(sectionStart, end)]));
-        } else if (!(ENVIRONMENT_IS_PTHREAD && (id === 11 || id === 12))) {  // data, data count
+        } else if (!(ENVIRONMENT_IS_PTHREAD && (id === 8 || id === 11 || id === 12))) {
+            // (not in a worker: start function (it clears .bss), data, data count)
             parts.push(bytes.subarray(sectionStart, end));
         }
         pos = end;

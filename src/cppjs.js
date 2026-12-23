@@ -38,6 +38,7 @@ const NOISE = /^(In file included from <<< inputs >>>|Failed to (parse|execute) 
 //   threadPoolSize  workers started with the runtime (threads only, default 4)
 //   print, printErr functions that get a line of stdout / stderr
 //   args            more clang arguments
+//   locateFile      (name) => URL or path of a file of the runtime, if it is not next to cppjs.js
 export async function createCppJs(options = {}) {
     const threads = !!options.threads;
     if (threads && typeof SharedArrayBuffer === 'undefined') {
@@ -55,7 +56,7 @@ export async function createCppJs(options = {}) {
 
     // the files next to this one (in node: as paths)
     const locateFile = (file) => {
-        const url = new URL(file, import.meta.url);
+        const url = new URL(options.locateFile?.(file) ?? file, import.meta.url);
         return url.protocol === 'file:' ? decodeURIComponent(url.pathname) : url.href;
     };
     const runtimeUrl = new URL(threads ? './cppjs-runtime.mt.js' : './cppjs-runtime.js', import.meta.url);

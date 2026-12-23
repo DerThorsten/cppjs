@@ -186,6 +186,16 @@ const threadTests = {
         }
         equal(cpp.eval('(double)sum.load()'), 500000500000);
     },
+    'threads started and joined by top-level statements': async () => {
+        cpp.exec(`
+            #include <vector>
+            std::atomic<int> top{0};
+            std::vector<std::thread> pool;
+            for (int i = 0; i < 3; ++i) pool.emplace_back([] { ++top; });
+            for (auto& t : pool) t.join();
+        `);
+        equal(cpp.eval('top.load()'), 3);
+    },
     'a thread is joined in a callback': async () => {
         cpp.exec(`
             int join_thread() { int value = 0; std::thread t([&] { value = 7; }); t.join(); return value; }
@@ -217,7 +227,9 @@ const failed = [];
 async function test(name, f) {
     if (only && !name.includes('startup') && !name.includes('starts the runtime') && !name.includes(only)) return;
     try {
-        const note = await f();
+        let timer;
+        const timeout = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('no result after 120 s')), 120000)));
+        const note = await Promise.race([f(), timeout]).finally(() => clearTimeout(timer));
         passed++;
         console.log(`ok    ${name}${note ? `  (${note})` : ''}`);
     } catch (e) {
@@ -270,8 +282,7 @@ async function apiSuite(browser, base, threads) {
     await page.close();
 }
 
-async function demoSuite(browser, url, threads) {
-    const label = threads ? 'threads demo' : 'demo';
+async function demoSuite(browser, url, threads, label = threads ? 'threads demo' : 'demo') {
     const page = await browser.newPage();
     await page.goto(threads ? `${url}?threads` : url);
     const click = async (code) => {
@@ -360,12 +371,14 @@ async function demoSuite(browser, url, threads) {
 }
 
 let server = null;
+let staticServer = null;
 let browser = null;
 try {
     browser = await chromium.launch({ headless: true });
     console.log(`chromium ${browser.version()}`);
     if (demoUrl) {
         await demoSuite(browser, demoUrl, false);
+        await demoSuite(browser, demoUrl, true);
     } else {
         server = spawn('python3', [join(root, 'tools/serve.py'), String(PORT), root], { stdio: 'ignore' });
         const base = `http://localhost:${PORT}`;
@@ -375,11 +388,20 @@ try {
             await apiSuite(browser, base, threads);
             await demoSuite(browser, `${base}/demo/`, threads);
         }
-        if (builds.length === 1) console.log('skip  [threads] no dist/cppjs-runtime.mt.js (pixi run build-threads)');
+        if (builds.length === 1) {
+            console.log('skip  [threads] no dist/cppjs-runtime.mt.js (pixi run build-threads)');
+        } else {
+            // as on GitHub Pages: no isolation headers, the page's service worker adds them
+            staticServer = spawn('python3', [join(root, 'tools/serve.py'), String(PORT + 1), root, 'plain'], { stdio: 'ignore' });
+            const staticBase = `http://localhost:${PORT + 1}`;
+            await until('the server', () => fetch(`${staticBase}/tests/page.html`).then((r) => r.ok, () => false));
+            await demoSuite(browser, `${staticBase}/demo/`, true, 'static host, threads demo');
+        }
     }
 } finally {
     await browser?.close();
     server?.kill();
+    staticServer?.kill();
 }
 console.log(`\n${passed} passed, ${failed.length} failed`);
 process.exit(failed.length ? 1 : 0);

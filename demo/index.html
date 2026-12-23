@@ -284,14 +284,14 @@ const int workers = 4;
 std::vector<std::atomic<long>> progress(workers);
 std::atomic<int> finished{0};
 
-// counts the primes below `limit`, in slices
+// counts the primes below `limit` among every fourth odd number
 void count_primes(int id, long limit) {
-    long found = 0;
-    for (long n = 2 + id; n < limit; n += workers) {
+    long found = 0, tested = 0;
+    for (long n = 3 + 2 * id; n < limit; n += 2 * workers) {
         bool prime = true;
-        for (long d = 2; d * d <= n; ++d) if (n % d == 0) { prime = false; break; }
+        for (long d = 3; d * d <= n; d += 2) if (n % d == 0) { prime = false; break; }
         found += prime;
-        if ((n & 1023) < workers) progress[id] = 100 * n / limit;
+        if (++tested % 4096 == 0) progress[id] = 100.0 * n / limit;
     }
     progress[id] = 100;
     std::cout << "thread " << id << ": " << found << " primes" << std::endl;
@@ -328,6 +328,19 @@ const output = $('output'), status = $('status');
 const threads = new URLSearchParams(location.search).has('threads');
 $('threads').checked = threads;
 $('threads').onchange = () => { location.search = $('threads').checked ? '?threads' : ''; };
+
+// Threads need a cross-origin isolated page. A server sends two headers for
+// that (tools/serve.py does); where it cannot (GitHub Pages), a service
+// worker adds them, which takes one reload.
+if (threads && !crossOriginIsolated && 'serviceWorker' in navigator && !sessionStorage.getItem('coi-reloaded')) {
+    // (one folder up: its scope has to cover ../dist too, for the thread workers)
+    await navigator.serviceWorker.register('../coi-sw.js');
+    await navigator.serviceWorker.ready;
+    sessionStorage.setItem('coi-reloaded', '1');
+    location.reload();
+    await new Promise(() => {});
+}
+sessionStorage.removeItem('coi-reloaded');
 
 function print(text, kind = '') {
     const line = document.createElement('div');

@@ -1,5 +1,5 @@
-"""Change three places of the JavaScript emscripten wrote for the runtime, both
-in its loader of dynamic libraries, both for the modules clang's interpreter
+"""Change some places of the JavaScript emscripten wrote for the runtime, all
+in its loader of dynamic libraries, all for the modules clang's interpreter
 makes of the code of an exec (incr_module_N.wasm).
 
 1. The loader runs the constructors of a library when it has loaded it
@@ -10,10 +10,13 @@ makes of the code of an exec (incr_module_N.wasm).
    and not called (see src/cppjs.cpp: process).
 
 2. The loader passes the bytes of a library through Module.cppjsPatchModule
-   first (see src/cppjs.js: with threads, the memory import is made shared).
+   first, if there is one (src/share-memory.js, in the build with threads).
 
 3. With threads: such a module has no thread-local storage to set up (clang
    links it without the start file that would export `_emscripten_tls_init`).
+
+4. With threads: the compiled module is not kept for thread workers started
+   later; they read the file, so it goes through 2. for them too.
 
     patch_runtime.py <cppjs-runtime.js>
 """
@@ -38,6 +41,10 @@ THREADS_CHANGES = [
     (
         'registerTLSInit(moduleExports["_emscripten_tls_init"],',
         'registerTLSInit(moduleExports["_emscripten_tls_init"]||(()=>0),',
+    ),
+    (
+        "if(!ENVIRONMENT_IS_PTHREAD&&libName)sharedModules[libName]=module;",
+        "if(!ENVIRONMENT_IS_PTHREAD&&libName&&!/incr_module_\\d+\\.wasm$/.test(libName))sharedModules[libName]=module;",
     ),
 ]
 

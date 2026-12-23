@@ -29,13 +29,19 @@ STAGE="${OUT}/.stage${SUFFIX}"
 mkdir -p "${OUT}"
 python3 "${HERE}/tools/stage_headers.py" "${SYSROOT}/include" "${HOST_PREFIX}/lib/clang/23" "${HERE}/src/cppjs.hpp" "${STAGE}"
 
-# the interpreter, a side module the runtime loads when it starts
-cp "${HOST_PREFIX}/lib/libclangCppInterOp.so" "${OUT}/libclangCppInterOp${SUFFIX}.so"
+# The interpreter, a side module the runtime loads when it starts (by the name
+# of the file linked here): a copy next to the runtime, or with
+# CPPJS_NO_COPY=1 (the conda package) the one in the prefix.
+LIB="${HOST_PREFIX}/lib/libclangCppInterOp.so"
+if [ -z "${CPPJS_NO_COPY:-}" ]; then
+    cp "${LIB}" "${OUT}/libclangCppInterOp${SUFFIX}.so"
+    LIB="${OUT}/libclangCppInterOp${SUFFIX}.so"
+fi
 
 em++ "${HERE}/src/cppjs.cpp" -o "${OUT}/cppjs-runtime${SUFFIX}.js" \
     -std=c++20 -O2 -fwasm-exceptions -msimd128 \
     -I"${HOST_PREFIX}/include" \
-    "${OUT}/libclangCppInterOp${SUFFIX}.so" \
+    "${LIB}" \
     -lembind \
     -sMAIN_MODULE=1 \
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createCppJsRuntime \

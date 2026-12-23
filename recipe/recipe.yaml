@@ -1,0 +1,71 @@
+# Draft of the emscripten-forge recipe (not in the recipes repo yet).
+#
+#   rattler-build build --recipe recipe --target-platform emscripten-wasm32 \
+#     -m <recipes repo>/variant.yaml \
+#     -c https://prefix.dev/emscripten-forge/7x-experimental -c conda-forge
+context:
+  version: 0.1.0
+  llvm_version: 23.1.2
+
+package:
+  name: cppjs
+  version: ${{ version }}
+
+source:
+  path: ..
+  use_gitignore: true
+
+build:
+  number: 0
+  script: recipe/build.sh
+
+requirements:
+  build:
+  # the ABI flavor (with or without threads) comes from the compiler
+  - ${{ compiler("c") }}
+  - ${{ compiler("cxx") }}
+  - python
+  host:
+  - cppinterop >=2,<3
+  # clang's resource directory, shipped in the runtime's data file
+  - clangdev-static ==${{ llvm_version }}
+  run:
+  # the runtime loads lib/libclangCppInterOp.so when it starts
+  - cppinterop >=2,<3
+
+tests:
+- package_contents:
+    files:
+      exists:
+      - lib_js/cppjs/cppjs.js
+      - include/cppjs.hpp
+      - ${{ "lib_js/cppjs/cppjs-runtime.mt.wasm" if cxx_compiler == "emscripten-mt" else "lib_js/cppjs/cppjs-runtime.wasm" }}
+# libc++ can retain unused pthread symbols from LLVM's deferred std::async.
+- script: generic-testing --allow-pthread
+  requirements:
+    build:
+    - generic-testing
+# the runtime in node: exec, eval, callbacks, exceptions, await, threads
+- script:
+  - node node.mjs ${PREFIX}/lib_js/cppjs ${{ "threads" if cxx_compiler == "emscripten-mt" else "plain" }} ${PREFIX}/lib
+  files:
+    source:
+    - tests/node.mjs
+  requirements:
+    build:
+    - nodejs
+
+about:
+  license: MIT
+  license_file: LICENSE
+  summary: Interpreted C++ in the browser with a C++ <-> JavaScript bridge
+  homepage: https://github.com/DerThorsten/cppjs
+
+extra:
+  ci:
+    platforms:
+      emscripten-wasm32: true
+      # (wasm64: the JavaScript side assumes 32 bit pointers, not done yet)
+      emscripten-wasm64: false
+  recipe-maintainers:
+  - DerThorsten

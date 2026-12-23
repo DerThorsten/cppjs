@@ -16,7 +16,7 @@
     "dist/libclangCppInterOp*.so",
     "src/cppjs.hpp"
   ],
-  "license": "BSD-3-Clause",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DerThorsten/cppjs.git"

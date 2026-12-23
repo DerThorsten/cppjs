@@ -72,13 +72,13 @@ description = "Download the chromium of playwright"
 cmd = "playwright install chromium"
 
 [tasks.test]
-description = "Run the tests in headless chromium (every build in dist/)"
+description = "Run the tests: in headless chromium (every build in dist/), then the smoke test in node"
 depends-on = ["browsers"]
-cmd = "node tests/run.mjs"
+cmd = "node tests/run.mjs && node tests/node.mjs dist"
 
 [tasks.site]
 description = "Assemble the static site (demo + dist) in site/"
-cmd = "rm -rf site && mkdir site && cp -r demo dist site/ && cp tools/site-index.html site/index.html"
+cmd = "rm -rf site && mkdir site && cp -r demo dist coi-sw.js site/ && cp tools/site-index.html site/index.html"
 
 [tasks.npm-pack]
 description = "List what the npm package would contain"
