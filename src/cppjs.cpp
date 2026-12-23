@@ -4,6 +4,7 @@
 #include <CppInterOp/CppInterOp.h>
 
 #include <cxxabi.h>
+#include <dlfcn.h>
 #include <emscripten.h>
 #include <emscripten/threading.h>
 #include <emscripten/val.h>
@@ -78,6 +79,11 @@ EM_JS(bool, cppjs_next_ctor_js, (void* slot), {
 
 EM_JS(EM_VAL, cppjs_sleep_js, (double milliseconds), {
     return Emval.toHandle(new Promise((resolve) => setTimeout(resolve, milliseconds)));
+});
+
+// A promise: the shared library is loaded asynchronously (cppjs.js).
+EM_JS(EM_VAL, cppjs_load_js, (const char* path), {
+    return Emval.toHandle(Module.cppjsLoad(UTF8ToString(path)));
 });
 // clang-format on
 
@@ -208,6 +214,26 @@ namespace cppjs
             throw std::runtime_error(val::global("String")(settled["error"]).as<std::string>());
         }
         return settled["value"].release_ownership();
+    }
+
+    // Loads a shared library for all code that follows (RTLD_GLOBAL). Where
+    // the code can wait (execAsync, JSPI) it is loaded asynchronously, so it
+    // may be of any size; elsewhere with dlopen, which a browser's main
+    // thread only does for small libraries.
+    // (dlopen itself cannot be made to wait: it calls one import, and an
+    // import that suspends may only be called where the stack can suspend.)
+    EMSCRIPTEN_KEEPALIVE void load(const char* library)
+    {
+        std::string path = std::string(library).find('/') == std::string::npos ? std::string("/lib/") + library : library;
+        if (g_has_jspi && g_can_suspend && emscripten_is_main_runtime_thread())
+        {
+            val promise = val::take_ownership(cppjs_load_js(path.c_str()));
+            val::take_ownership(await(promise.as_handle()));
+        }
+        else if (!dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL))
+        {
+            throw std::runtime_error(std::string("js::load: ") + dlerror());
+        }
     }
 }
 

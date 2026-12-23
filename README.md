@@ -37,7 +37,7 @@ A small emscripten main module (`src/cppjs.cpp`) is linked against [CppInterOp](
 | `await cpp.execAsync(code)` | the same, and the code may wait with `js::await` |
 | `cpp.eval(expression)` | the value of an expression (numbers, bool, strings, `js::val`) |
 | `cpp.function(name)` | a C++ function as a JavaScript function |
-| `await cpp.install(specs, {channels, log})` | installs conda packages into the running runtime (see "Packages at run time"); `cpp.installed`: what was installed |
+| `await cpp.install(specs, {channels, log, load})` | installs conda packages into the running runtime (see "Packages at run time"); `cpp.installed`: what was installed |
 | `cpp.interrupt()` | ends a waiting `execAsync` |
 | `cpp.terminate()` | callbacks of this runtime do nothing from now on |
 | `cpp.FS`, `cpp.threads`, `cpp.jspi` | emscripten's file system; what this runtime can do |
@@ -55,6 +55,7 @@ A small emscripten main module (`src/cppjs.cpp`) is linked against [CppInterOp](
 | `js::callback(lambda)` | a JavaScript function that calls the lambda (arguments and result are converted) |
 | `js::await(promise)` | waits for a promise, gives its value; a rejected one is a `std::runtime_error` |
 | `js::sleep(ms)` | a promise, for `js::await(js::sleep(100))` |
+| `js::load("libz.so")` | loads a shared library (a name: from `/lib`) for all code that follows; in `execAsync` asynchronously (see "Packages at run time") |
 
 `std::cout` goes to `print`.
 
@@ -76,6 +77,8 @@ cpp.eval('b2GetVersion().major'); // 3
 
 It returns the packages it installed (`[{name, version, build, size, seconds}]`) and rejects with the solver's message if the specs cannot be solved. In the demo: the field next to the Run button and the examples "Packages: JSON" (header-only) and "Packages: Box2D" (a shared library); `nlohmann_json` + `box2d` + `xtensor` + `libzlib` are 1.5 MB and take about a second.
 
+Loading every library at install time is not needed where the code can wait: with `cpp.install(specs, {load: false})` the code loads what it uses, `js::load("libbox2d.so");`. In code started with `execAsync` that suspends the C++ stack with JSPI (as `js::await`) while the library and the libraries it needs are loaded asynchronously, so a library may be of any size; its functions can be called in the same `exec`. In `exec`, in a callback and without JSPI, `js::load` is a plain `dlopen`, which a browser's main thread only does for small libraries: there, let `install` load. A plain `dlopen` in a cell and the loading of the cell's own module (clang-repl, `dlopen` inside CppInterOp) stay synchronous: `dlopen` calls one JavaScript import, and an import that suspends (`WebAssembly.Suspending`) may only be called where the stack can be suspended (V8 throws `SuspendError` otherwise, also when nothing has to wait), so it cannot be swapped in for all callers. The modules of cells are small. `js::load` is `static inline` in `cppjs.hpp` for the reason `js::await` is: no JavaScript frame may be on the stack, which rules out calling it inside your own inline function or template in the `exec` that first uses it.
+
 Limits: nothing is removed or updated. A header that an `#include` did not find before the install is still not found after it (clang remembers the miss): install first, or start a new runtime. Packages that only have a static library (`.a`) cannot be used. The packages the runtime itself was built from (LLVM, cppinterop) are not known to the solver, so a package that needs another version of them is installed next to them and will not work.
 
 ## Threads
@@ -86,6 +89,14 @@ Limits: nothing is removed or updated. A header that an `#include` did not find 
 - JavaScript values belong to the thread that started cppjs (the main thread). Using `js::` in another thread throws a `std::runtime_error`. Threads compute, the main thread talks to the page.
 - Callbacks run on the main thread. The browser does not let the main thread wait for a new worker, so there is a pool of workers (`threadPoolSize`, default 4) made at startup: up to that many threads can be started and joined at once, also in one `exec`. More threads work as soon as the code returns to the event loop in between.
 - Do not block the main thread for long (a `join` on a thread that runs for seconds freezes the page); let the thread set a `std::atomic` and look at it in an animation frame, as the "Threads" example of the demo does.
+
+## In a web worker
+
+`createCppJs` works in a module worker as it is (both builds; with threads the worker is the thread that starts cppjs, the one `js::` belongs to, and it starts the other threads). The demo does it with the "worker" checkbox (`?worker`): `demo/worker.js` is one runtime in one worker and answers the page's messages (install, run, a pixel for the tests). The page gives it the canvas (`transferControlToOffscreen`); the code draws on it through the same `js::` calls (`document.getElementById("canvas")` is a stand-in in the worker, so the examples are the same; also `js::global("canvas")`). `execAsync`, `js::await`, `fetch`, `requestAnimationFrame`, threads and `cpp.install` work there. The page stays responsive while C++ computes (example "Long computation": the page's frame counter goes on), and Stop ends the worker whatever the code does, also an endless loop.
+
+Input events do not reach a worker: `demo/worker-canvas.js` (about 50 lines, the same file as in rjs) sends plain copies of the canvas's pointer, mouse, wheel and key events and its size (`resize`) from the page, the worker dispatches them on the OffscreenCanvas (an `EventTarget`), so `canvas.call("addEventListener", "mousemove", js::callback(...))` is the same code. Copied fields: `offsetX/Y`, `clientX/Y`, `movementX/Y`, `button(s)`, `key`, `code`, modifiers, `deltaX/Y`; `preventDefault()` does nothing.
+
+Not there in a worker: the DOM and `window` (only the stand-in for the canvas).
 
 ## Build, test, try
 
@@ -115,7 +126,7 @@ Headless Chromium on an Apple M-series laptop, files from the local server: `cre
 ## What is missing
 
 - Redefinition is an error, as in clang-repl; the demo starts a fresh runtime for every Run.
-- A running `exec` cannot be interrupted (only a waiting `execAsync`); an endless loop freezes the page. Running in a web worker is not done.
+- A running `exec` cannot be interrupted (only a waiting `execAsync`); on the page an endless loop freezes it. In a web worker the page can end the worker (see "In a web worker").
 - A trap (out of bounds, `abort`) ends the runtime: `CppError` of kind `crash`, make a new one.
 - A statement of the form `a::b(x)(lambda)` at the top level can crash clang (`js::global("setTimeout")(js::callback(...))`); write `js::global().call("setTimeout", js::callback(...), 10)`.
 - Callbacks made with `js::callback` are never freed.

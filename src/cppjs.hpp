@@ -27,6 +27,7 @@ namespace cppjs
     void set_result(emscripten::EM_VAL value);
     emscripten::EM_VAL await(emscripten::EM_VAL promise);
     emscripten::EM_VAL sleep(double milliseconds);
+    void load(const char* library);
 }
 
 namespace js
@@ -200,6 +201,17 @@ namespace js
     static inline val await(const val& promise)
     {
         return emscripten::val::take_ownership(cppjs::await(promise.raw().as_handle()));
+    }
+
+    // Loads a shared library for all code that follows: js::load("libz.so")
+    // (a name is looked for in /lib, where conda packages have theirs).
+    // In code started with execAsync it is loaded asynchronously and may be
+    // of any size; elsewhere with dlopen (a browser's main thread only loads
+    // small libraries that way). Throws std::runtime_error if it fails.
+    // (static: as for await)
+    static inline void load(const char* library)
+    {
+        cppjs::load(library);
     }
 
     // A promise that resolves after some milliseconds: js::await(js::sleep(16))

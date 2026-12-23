@@ -9,7 +9,7 @@
 // C++ calls JavaScript with the header cppjs.hpp (js::val, js::callback,
 // js::await), which every runtime has included.
 
-import { createInstall } from './install.js';
+import { createInstall, loadLibraries } from './install.js';
 
 // kind: 'compile' (message: clang's diagnostics), 'exception' (an uncaught
 // C++ exception, message: its type and what()) or 'crash' (a trap in wasm;
@@ -86,6 +86,14 @@ export async function createCppJs(options = {}) {
     Module.cppjsBegin = () => {
         diagnostics?.forEach(printErr);
         diagnostics = null;
+    };
+    // js::load in code that can wait: the library is loaded asynchronously
+    Module.cppjsLoad = async (path) => {
+        const problems = [];
+        await loadLibraries(Module, [path], (line) => problems.push(line)).catch((e) => problems.push(`${path}: ${e.errno ? 'no such file' : e.message ?? e}`));
+        if (problems.length) {
+            throw new Error(`js::load: ${problems.join('\n')}`);
+        }
     };
     // constructors of the modules clang makes, run by the runtime (tools/defer_ctors.py)
     Module.cppjsCtors = [];

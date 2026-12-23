@@ -41,6 +41,8 @@
   <button id="stop" disabled>Stop</button>
   <input id="packages" placeholder="conda packages: box2d xtensor" title="conda packages to install before the code runs (cpp.install)">
   <label><input type="checkbox" id="threads"> threads</label>
+  <label title="C++ runs in a web worker and draws on an OffscreenCanvas: the page stays responsive, Stop ends any code"><input type="checkbox" id="worker"> worker</label>
+  <span id="frames" title="animation frames of this page in the last second: 0 while the page's thread is busy"></span>
   <a href="https://github.com/DerThorsten/cppjs">source</a>
 </header>
 <main>
@@ -420,16 +422,61 @@ b2Version version = b2GetVersion();
 std::cout << boxes.size() << " boxes fall, simulated by Box2D " << version.major << "." << version.minor << "." << version.revision << std::endl;
 </script>
 
+<script type="text/x-c++" data-name="Long computation">
+// Three seconds of work without a pause. With C++ on the page, the page can
+// do nothing else meanwhile: "page: 0 fps" in the header, no click is handled.
+// With "worker" checked C++ has a thread of its own: the page stays alive, and
+// Stop ends the code at once (also an endless loop).
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <string>
+
+auto canvas = js::global("document").call("getElementById", "canvas");
+auto ctx = canvas.call("getContext", "2d");
+
+auto start = std::chrono::steady_clock::now();
+double total = 0;
+long rounds = 0;
+while (std::chrono::steady_clock::now() - start < std::chrono::seconds(3)) {
+    for (int i = 1; i <= 100000; ++i) total += std::sqrt(i);
+    ++rounds;
+}
+
+ctx.set("fillStyle", "#1e1e1e");
+ctx.call("fillRect", 0, 0, 480, 360);
+ctx.set("fillStyle", "#4ec9b0");
+ctx.set("font", "20px sans-serif");
+ctx.call("fillText", std::to_string(rounds) + " rounds of 100000 square roots", 16, 40);
+std::cout << "worked for 3 seconds: " << rounds << " rounds" << std::endl;
+</script>
+
 <script type="module">
 // Where the runtime is: next to this page when served from the repo, or a
 // CDN URL of the npm package (https://cdn.jsdelivr.net/npm/cppjs@<version>/dist/cppjs.js).
+import { sendCanvasEvents } from './worker-canvas.js';
+
 const CPPJS_URL = '../dist/cppjs.js';
 
 const $ = (id) => document.getElementById(id);
 const output = $('output'), status = $('status');
 const threads = new URLSearchParams(location.search).has('threads');
+// ?worker: C++ runs in a web worker (worker.js), one worker per run
+const inWorker = new URLSearchParams(location.search).has('worker');
 $('threads').checked = threads;
-$('threads').onchange = () => { location.search = $('threads').checked ? '?threads' : ''; };
+$('worker').checked = inWorker;
+$('threads').onchange = $('worker').onchange = () => {
+    location.search = ['threads', 'worker'].filter((name) => $(name).checked).join('&');
+};
+
+// animation frames of the page per second: 0 while its thread is busy
+let frames = 0;
+const frame = () => (frames++, requestAnimationFrame(frame));
+frame();
+setInterval(() => {
+    $('frames').textContent = `page: ${frames} fps`;
+    frames = 0;
+}, 1000);
 
 // Threads need a cross-origin isolated page. A server sends two headers for
 // that (tools/serve.py does); where it cannot (GitHub Pages), a service
@@ -526,14 +573,55 @@ let current = null;  // the runtime of the running code
 let next = null;     // a promise: the runtime of the next run
 let info = '';
 
+// A runtime in a worker of its own: an object with what the page uses of
+// one. Calls are messages {id, call, args}, see worker.js.
+async function createWorkerCpp(options) {
+    const worker = new Worker('./worker.js', { type: 'module' });
+    const waiting = new Map();
+    let last = 0;
+    const call = (name, args, transfer = []) => {
+        const answer = new Promise((resolve, reject) => {
+            waiting.set(++last, { resolve, reject });
+            worker.postMessage({ id: last, call: name, args }, transfer);
+        });
+        answer.catch(() => {});  // (nobody waits for the answer to an event)
+        return answer;
+    };
+    worker.onmessage = ({ data }) => {
+        if (data.print) return print(...data.print);
+        const { resolve, reject } = waiting.get(data.id);
+        waiting.delete(data.id);
+        if (data.error) reject(Object.assign(new Error(data.error.message), { kind: data.error.kind }));
+        else resolve(data.result);
+    };
+    const info = await call('start', { cppjs: new URL(CPPJS_URL, location.href).href, threads: options.threads });
+    return {
+        ...info,
+        install: (specs) => call('install', { specs }),
+        // the canvas of the page goes to the worker, its input events after it
+        execAsync: (code) => {
+            const offscreen = $('canvas').transferControlToOffscreen();
+            call('canvas', { canvas: offscreen }, [offscreen]);
+            sendCanvasEvents($('canvas'), (fields) => call('event', fields));
+            return call('run', { code });
+        },
+        pixel: (x, y) => call('pixel', { x, y }),
+        // whatever the code is doing; what the page waits for fails
+        terminate: () => {
+            worker.terminate();
+            waiting.forEach(({ reject }) => reject(new Error('stopped')));
+        },
+    };
+}
+
 function prepare() {
     const start = performance.now();
-    next = createCppJs({
+    next = (inWorker ? createWorkerCpp : createCppJs)({
         threads,
         print: (line) => print(line),
         printErr: (line) => print(line, 'err'),
     }).then((cpp) => {
-        info = `started in ${((performance.now() - start) / 1000).toFixed(1)} s · threads: ${cpp.threads ? 'yes' : 'no'} · js::await (JSPI): ${cpp.jspi ? 'yes' : 'no'}`;
+        info = `started in ${((performance.now() - start) / 1000).toFixed(1)} s · threads: ${cpp.threads ? 'yes' : 'no'} · js::await (JSPI): ${cpp.jspi ? 'yes' : 'no'}${inWorker ? ' · in a worker' : ''}`;
         return cpp;
     });
     return next;
@@ -606,7 +694,11 @@ const ready = (async () => {
 ready.catch(() => {});
 
 // for tests and the console
-window.demo = { ready, run, stop, getCode, setCode, examples };
+window.demo = {
+    ready, run, stop, getCode, setCode, examples,
+    // a pixel of the canvas (in a worker: asked from it)
+    pixel: async (x, y) => current?.pixel?.(x, y) ?? Array.from($('canvas').getContext('2d').getImageData(x, y, 1, 1).data),
+};
 </script>
 </body>
 </html>

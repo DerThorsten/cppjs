@@ -198,6 +198,23 @@ const installTests = {
         assert(fallen > 4.9 && fallen < 5.2, `the box fell ${fallen} m`);
         equal(cpp.eval('crc'), 907060870);
     },
+    'install without loading; js::load loads asynchronously in execAsync': async () => {
+        await cpp.install(['libqdldl'], { load: false });
+        const loaded = () => Object.keys(cpp.Module.LDSO.loadedLibsByName).filter((name) => name.includes('qdldl'));
+        assert(loaded().length === 0, `loaded already: ${loaded()}`);
+        // the library is used in the exec that loads it, and in the next one
+        const use = 'QDLDL_int Ap[] = {0, 1}; QDLDL_int Ai[] = {0}; QDLDL_int work[1], Lnz[1], etree[1];';
+        await cpp.execAsync(`#include <qdldl/qdldl.h>\njs::load("libqdldl.so");\n${use}\nint columns = (int)QDLDL_etree(1, Ap, Ai, work, Lnz, etree);`);
+        assert(loaded().length > 0, 'libqdldl.so is not loaded');
+        equal(cpp.eval('columns'), 0);  // a 1x1 matrix: L has no entries below the diagonal
+        equal(cpp.eval('(int)QDLDL_etree(1, Ap, Ai, work, Lnz, etree)'), 0);
+        // a library that is not there: a C++ exception with the reason
+        const e = await thrown(() => cpp.execAsync('js::load("libnothere.so");'));
+        assert(e.message.includes('libnothere.so'), e.message);
+        // in exec (cannot wait): the synchronous dlopen, fine for a library that is loaded or small
+        cpp.exec('js::load("libqdldl.so");');
+        return `cpp.jspi: ${cpp.jspi}, ${loaded().join(', ')}`;
+    },
     'install: the flavor of the runtime, nothing twice, an unknown package': async () => {
         const abi = cpp.installed.find((p) => p.name === 'emscripten-abi');
         assert(abi.build.startsWith(cpp.threads ? 'pthreads' : 'nothreads'), abi.build);
@@ -446,6 +463,104 @@ async function demoSuite(browser, url, threads, label = threads ? 'threads demo'
     await page.close();
 }
 
+// The demo with C++ in a web worker (?worker): it draws on an OffscreenCanvas,
+// the page sends the input events of its canvas.
+async function workerSuite(browser, url, threads, label = threads ? 'threads worker demo' : 'worker demo') {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.goto(`${url}?worker${threads ? '&threads' : ''}`);
+    const click = async (code) => {
+        if (code !== undefined) await page.evaluate((code) => demo.setCode(code), code);
+        await page.click('#run');
+    };
+    const choose = async (name) => {
+        await page.selectOption('#examples', { label: name });
+        await page.click('#run');
+    };
+    const printed = async (text, timeout) => {
+        try {
+            await until(`"${text}"`, async () => (await outputText(page)).includes(text), timeout);
+        } catch (e) {
+            throw new Error(`${e.message}; output:\n${await outputText(page)}`);
+        }
+    };
+    const pixel = (x, y) => page.evaluate(([x, y]) => demo.pixel(x, y), [x, y]);  // asked from the worker
+    const canvas = 'auto canvas = js::global("document").call("getElementById", "canvas");\nauto ctx = canvas.call("getContext", "2d");\n';
+    const fill = (color) => `ctx.set("fillStyle", "${color}");\nctx.call("fillRect", 0, 0, 480, 360);\n`;
+
+    await test(`[${label}] the page starts the runtime in a worker`, async () => {
+        await page.waitForFunction(() => window.demo, null, { timeout: 60000 });
+        await page.evaluate(() => demo.ready);
+        const status = await page.evaluate(() => document.getElementById('status').textContent);
+        if (!status.includes(`threads: ${threads ? 'yes' : 'no'}`) || !status.includes('in a worker')) throw new Error(status);
+        return status;
+    });
+    await test(`[${label}] code draws on the OffscreenCanvas and prints`, async () => {
+        await click(`#include <iostream>\n${canvas}${fill('rgb(255, 0, 0)')}std::cout << "drawn in a worker" << std::endl;\n`);
+        await printed('drawn in a worker');
+        const color = await pixel(10, 10);
+        if (color.join() !== '255,0,0,255') throw new Error(`pixel: ${color}`);
+    });
+    await test(`[${label}] mouse events of the page reach C++`, async () => {
+        await click(`#include <iostream>\n${canvas}${fill('rgb(0, 0, 0)')}
+canvas.call("addEventListener", "mousemove", js::callback([](js::val event) {
+    ${fill('rgb(0, 255, 0)').replaceAll('\n', ' ')}
+    std::cout << "moved to " << event["offsetX"].as<int>() << std::endl;
+}));
+canvas.call("addEventListener", "click", js::callback([](js::val event) { std::cout << "clicked, button " << event["button"].as<int>() << std::endl; }));
+std::cout << "listening" << std::endl;\n`);
+        await printed('listening');
+        const box = await page.locator('#canvas').boundingBox();
+        await page.mouse.move(box.x + 40, box.y + 40);
+        await page.mouse.move(box.x + 60, box.y + 50);
+        await printed('moved to ');
+        await until('the pixel', async () => (await pixel(10, 10)).join() === '0,255,0,255');
+        await page.mouse.click(box.x + 60, box.y + 50);
+        await printed('clicked, button 0');
+    });
+    await test(`[${label}] the page stays responsive while C++ computes`, async () => {
+        await choose('Long computation');
+        await page.waitForTimeout(500);
+        const frames = await page.evaluate(() => new Promise((resolve) => {
+            let n = 0;
+            const frame = () => (n++, requestAnimationFrame(frame));
+            frame();
+            setTimeout(() => resolve(n), 1500);
+        }));
+        if (frames < 20) throw new Error(`${frames} frames of the page in 1.5 s`);
+        await printed('worked for 3 seconds');
+        return `${frames} frames of the page in 1.5 s`;
+    });
+    await test(`[${label}] js::await and fetch`, async () => {
+        await choose('Await (async)');
+        await printed('fetched some numbers: 12 values');
+    });
+    if (threads) {
+        await test(`[${label}] threads started from the worker`, async () => {
+            await choose('Threads');
+            await printed('all threads are done', 60000);
+        });
+    }
+    await test(`[${label}] packages are installed in the worker`, async () => {
+        await choose('Packages: Box2D');
+        await printed('after 90 steps', 120000);
+    });
+    await test(`[${label}] Stop ends an endless loop, the next run works`, async () => {
+        await click('for (;;) {}\n');
+        await page.waitForTimeout(1000);
+        await page.click('#stop');
+        await click(`#include <iostream>\n${canvas}${fill('rgb(0, 0, 255)')}std::cout << "alive again" << std::endl;\n`);
+        await printed('alive again');
+        const color = await pixel(10, 10);
+        if (color.join() !== '0,0,255,255') throw new Error(`pixel: ${color}`);
+    });
+    await test(`[${label}] no uncaught errors in the page`, async () => {
+        if (errors.length) throw new Error(errors.join('\n'));
+    });
+    await page.close();
+}
+
 let server = null;
 let staticServer = null;
 let browser = null;
@@ -454,7 +569,9 @@ try {
     console.log(`chromium ${browser.version()}`);
     if (demoUrl) {
         await demoSuite(browser, demoUrl, false);
+        await workerSuite(browser, demoUrl, false);
         await demoSuite(browser, demoUrl, true);
+        await workerSuite(browser, demoUrl, true);
     } else {
         server = spawn('python3', [join(root, 'tools/serve.py'), String(PORT), root], { stdio: 'ignore' });
         const base = `http://localhost:${PORT}`;
@@ -463,6 +580,7 @@ try {
         for (const threads of builds) {
             await apiSuite(browser, base, threads);
             await demoSuite(browser, `${base}/demo/`, threads);
+            await workerSuite(browser, `${base}/demo/`, threads);
         }
         if (builds.length === 1) {
             console.log('skip  [threads] no dist/cppjs-runtime.mt.js (pixi run build-threads)');
@@ -472,6 +590,7 @@ try {
             const staticBase = `http://localhost:${PORT + 1}`;
             await until('the server', () => fetch(`${staticBase}/tests/page.html`).then((r) => r.ok, () => false));
             await demoSuite(browser, `${staticBase}/demo/`, true, 'static host, threads demo');
+            await workerSuite(browser, `${staticBase}/demo/`, true, 'static host, threads worker demo');
         }
     }
 } finally {
